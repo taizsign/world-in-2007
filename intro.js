@@ -265,7 +265,7 @@ nameBtn.addEventListener('click', async () => {
     l.style.opacity = 0;
   }, reduce ? 0 : i * 80));
   await wait(reduce ? 200 : 650);
-  window.World && World.reveal(reduce);
+  await (window.World && World.reveal(reduce));   // première visite : l'intro reste là tant que les shaders se compilent
   intro.classList.add('gone');
   document.querySelectorAll('.hud').forEach(h => h.classList.add('on'));
   await wait(1900);

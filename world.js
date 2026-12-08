@@ -52,9 +52,82 @@ vec3 grass(vec3 c, vec2 p, float L){
   c = mix(c, fc, (1. - smoothstep(.05, .1, length(f)))*(1. - smoothstep(35., 70., L))); }
  return c; }
 `;
+  // détails de surface calculés au pixel, sans image : touffes de feuilles éclairées à contre-jour, écorce, herbe bosselée,
+  // dalles ; le relief s'efface au loin pour ne pas scintiller
+  const DET = `float dh(vec3 p){ p = fract(p*.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y)*p.z); }
+// bruit de valeur 3D et sa pente exacte (Quilez) : relief lisse, sans blocs de pixels ni coutures
+vec4 vnd(vec3 x){ vec3 p = floor(x), w = fract(x), u = w*w*(3. - 2.*w), du = 6.*w*(1. - w);
+ float a = dh(p), b = dh(p + vec3(1., 0., 0.)), c = dh(p + vec3(0., 1., 0.)), d = dh(p + vec3(1., 1., 0.)), e = dh(p + vec3(0., 0., 1.)), f = dh(p + vec3(1., 0., 1.)), g = dh(p + vec3(0., 1., 1.)), h = dh(p + vec3(1.));
+ float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + f, k7 = -a + b + c - d + e - f - g + h;
+ return vec4(a + k1*u.x + k2*u.y + k3*u.z + k4*u.x*u.y + k5*u.y*u.z + k6*u.z*u.x + k7*u.x*u.y*u.z,
+  du*vec3(k1 + k4*u.y + k6*u.z + k7*u.y*u.z, k2 + k5*u.z + k4*u.x + k7*u.z*u.x, k3 + k6*u.x + k5*u.y + k7*u.x*u.y)); }
+// incline la normale (repère caméra) selon une pente donnée dans le monde
+vec3 tilt(vec3 n, vec3 g, float k){ vec3 v = (viewMatrix*vec4(g, 0.)).xyz; return normalize(n - k*(v - dot(v, n)*n)); }
+#if __VERSION__ >= 300 || defined(GL_OES_standard_derivatives)
+vec3 bumpN(vec3 n, float h, float k){ vec3 p = -vViewPosition, dx = dFdx(p), dy = dFdy(p), r1 = cross(dy, n), r2 = cross(n, dx); float det = dot(dx, r1);
+ return normalize(abs(det)*n - sign(det)*(dFdx(h)*r1 + dFdy(h)*r2)*k); }
+#else
+vec3 bumpN(vec3 n, float h, float k){ return n; }
+#endif
+`;
+  const sunW = `vec3(${SUN.x.toFixed(4)}, ${SUN.y.toFixed(4)}, ${SUN.z.toFixed(4)})`;
+  const DK = {   // [couleur, relief, lumière ajoutée]
+    leaf: [`float dL = length(vViewPosition), dF = 1. - smoothstep(25., 90., dL); vec4 o1 = vnd(vDW*1.7), o2 = vnd(vDW*4.3 + 7.);
+ float dH = .6*o1.x + .4*o2.x; vec3 dG = 1.02*o1.yzw + 1.72*o2.yzw;
+ diffuseColor.rgb *= mix(.85, mix(.5, 1.15, dH)*(.9 + .2*vnd(vDW*11.).x), dF);`, 'normal = tilt(normal, dG, .35*dF);',
+      `outgoingLight += diffuseColor.rgb*vec3(1., .95, .7)*pow(max(dot(normalize(vDW - cameraPosition), ${sunW}), 0.), 4.)*(.25 + .6*dH)*.7;`],
+    bark: [`float dL = length(vViewPosition), dF = 1. - smoothstep(10., 40., dL); vec4 o1 = vnd(vDW*vec3(9., 1.3, 9.));
+ vec3 dG = o1.yzw*vec3(9., 1.3, 9.); diffuseColor.rgb *= mix(1., mix(.62, 1.15, o1.x), dF);`, 'normal = tilt(normal, dG, .05*dF);'],
+    grass: [`float dL = length(vViewPosition), dF = (1. - smoothstep(4., 30., dL))*smoothstep(1.2, 2.2, vDW.y); vec4 o1 = vnd(vDW*2.2), o2 = vnd(vDW*7.);
+ vec3 dG = 2.2*o1.yzw + 3.5*o2.yzw; diffuseColor.rgb *= mix(1., .88 + .24*(.6*o1.x + .4*o2.x), dF);`, 'normal = tilt(normal, dG, .06*dF);'],
+    tile: [`float dL = length(vViewPosition), dF = 1. - smoothstep(8., 30., dL); vec2 tq = vDW.xz/.9, tg = abs(fract(tq) - .5);   // joints effacés avant de devenir plus fins qu'un pixel
+ float dH = 1. - smoothstep(.45, .49, max(tg.x, tg.y));
+ diffuseColor.rgb *= mix(1., (.8 + .2*dH)*(.97 + .06*dh(vec3(floor(tq), 1.))), dF);`, 'normal = bumpN(normal, dH, .015*dF);']
+  };
+  // ajoute un détail à un matériau standard (après son éventuel onBeforeCompile) ; la clé de cache distingue les variantes
+  function detail(m, kind) {
+    const prev = m.onBeforeCompile, key = m.customProgramCacheKey() + kind, [col, nor, add = ''] = DK[kind];
+    m.customProgramCacheKey = () => key;
+    m.onBeforeCompile = (s, r) => {
+      prev.call(m, s, r);
+      s.vertexShader = 'varying vec3 vDW;\n' + s.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+{ vec4 dw = vec4(transformed, 1.);
+#ifdef USE_INSTANCING
+ dw = instanceMatrix*dw;
+#endif
+ vDW = (modelMatrix*dw).xyz; }`);
+      s.fragmentShader = 'varying vec3 vDW;\n' + s.fragmentShader.replace('void main() {', DET + 'void main() {')
+        .replace('#include <color_fragment>', '#include <color_fragment>\n' + col)
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + nor)
+        .replace('#include <output_fragment>', add + '\n#include <output_fragment>');
+    };
+    return m;
+  }
+  // arbres plus fournis : une couronne en grappe de boules (normales tirées vers la forme d'ensemble : douce de loin, bosselée de
+  // près), un tronc à trois branches qui montent dans le feuillage
+  const cat = gs => {   // colle des géométries en une seule, sans index
+    const ni = gs.map(x => x.index ? x.toNonIndexed() : x), g = new T.BufferGeometry();
+    for (const a in ni[0].attributes) if (ni.every(x => x.attributes[a])) {
+      const f = new Float32Array(ni.reduce((s, x) => s + x.attributes[a].array.length, 0)); let k = 0;
+      ni.forEach(x => { f.set(x.attributes[a].array, k); k += x.attributes[a].array.length; });
+      g.setAttribute(a, new T.BufferAttribute(f, ni[0].attributes[a].itemSize));
+    }
+    return g;
+  };
+  function crownG(d) {
+    d = Math.max(0, d - (Q > 1 ? 0 : 1));   // allégé (téléphones) : des boules moins fines, trois fois moins de triangles
+    const L = [[0, 0, 0, 1.55], [1.15, .25, .1, 1.15], [-.55, .35, .95, 1.2], [-.6, .2, -.9, 1.1], [.1, 1.05, -.1, 1.2], [.7, -.45, .75, .95], [-1.05, -.35, -.05, 1], [.45, .55, -.95, 1.05]];
+    const g = cat(L.map(([x, y, z, r]) => new T.IcosahedronGeometry(r, d).translate(x, y, z))), p = g.attributes.position, n = g.attributes.normal, v = new T.Vector3(), w = new T.Vector3();
+    for (let i = 0; i < p.count; i++) { w.fromBufferAttribute(p, i).y += .3; v.fromBufferAttribute(n, i).multiplyScalar(.6).addScaledVector(w.normalize(), .4).normalize(); n.setXYZ(i, v.x, v.y, v.z); }
+    return g;
+  }
+  const trunkG = () => cat([new T.CylinderGeometry(.2, .36, 3.2, 8).translate(0, 1.6, 0),
+    ...[0, 2.1, 4.2].map((a, i) => new T.CylinderGeometry(.06, .12, 1.7, 5).translate(0, .85, 0).rotateZ(-.75 - i * .1).rotateY(a).translate(0, 2.1 + i * .25, 0))]);
   // de grandes serres organiques sur les collines (construites dans city.js) : x, z, rayon ; les arbres des collines les évitent
   const DOMES = [[-40, -134, 24], [82, -100, 15], [-48, 230, 18]];
-  let renderer = null, scene, cam, sunL, post = null, house = null, city = null, water = null, built = false, live = false, last = 0, t = 0, flight = null, burst = () => {};
+  // les monuments autour du lac (city.js) : grande roue, tour-forêt vrillée, piscine dans le ciel, tour en goutte d'eau ; x, z, rayon
+  const LANDMARKS = [[118, -25, 18], [115, -150, 16], [-120, -62, 33], [-132, 48, 22]], CLEAR = DOMES.concat(LANDMARKS);
+  let renderer = null, scene, cam, sunL, post = null, house = null, city = null, water = null, terTex = null, terrainMesh = null, grassMesh = null, flora = null, live = false, last = 0, t = 0, flight = null, burst = () => {};
   // qualité : 2 complète (rendu en haute dynamique lissé, halo, grain, ombres fines), 1 allégée (rendu direct, ombres plus
   // grossières, reflets plus petits) ; les écrans tactiles démarrent allégés, un ordinateur trop lent y passe tout seul
   let Q = matchMedia('(pointer: coarse)').matches ? 1 : 2;
@@ -72,20 +145,26 @@ vec3 grass(vec3 c, vec2 p, float L){
     cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix();
     if (post) { renderer.getDrawingBufferSize(dbs); post.resize(dbs.x, dbs.y); }
   }
-  function build() {
+  async function build() {
     renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
+    if (!renderer.capabilities.isWebGL2) Q = 1;   // le rendu complet lit la profondeur de l'image lissée : WebGL 2 seulement
+    // shortcut: un ordinateur qui passe en allégé en route garde les ombres douces (changer de type recompilerait tout)
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = Q > 1 ? T.PCFSoftShadowMap : T.PCFShadowMap; renderer.shadowMap.autoUpdate = false;
     scene = new T.Scene(); scene.fog = new T.Fog(FOG, 260, 1500);
     cam = new T.PerspectiveCamera(62, 1, .15, 3000); cam.layers.enable(1);   // couche 1 : petits détails que le reflet de l'eau ignore
     post = makePost(); size(); addEventListener('resize', size);
     scene.add(new T.HemisphereLight(0xc8eeff, 0x9fd4c8, .85));
     sunL = new T.DirectionalLight(0xfff6e0, 1.05); scene.add(sunL); sunShadow();
-    sky(); terrain(); makeWater(); props();
-    house = window.House({ T, scene, renderer, glassMat, canvasTex, hits, rnd, burst, sfx, pc: () => enter(), X: HX, Y: HY, Z: HZ });
-    city = window.City({ T, scene, ground, glassMat, rnd, hits, kit: house.kit, visit, where: () => pos, CAU, SH, SHD, GRASS, DOMES, HX, HY, HZ });
+    sky(); terrain(); makeWater(); props(); await frame();
+    house = window.House({ T, scene, renderer, glassMat, bubbleMat, oblique, canvasTex, normTex, hits, rnd, burst, sfx, pc: () => enter(), X: HX, Y: HY, Z: HZ });
+    await frame();
+    city = window.City({ T, scene, ground, glassMat, bubbleMat, rnd, hits, kit: house.kit, visit, where: () => pos, CAU, SH, SHD, GRASS, DOMES, LANDMARKS, HX, HY, HZ, detail, crownG, trunkG, flora });
     city.rings.slice(0, 16).forEach((r, i) => water.material.uniforms.rings.value[i].copy(r));
-    shadowFlags(); renderer.shadowMap.needsUpdate = true;   // la carte d'ombre se calcule au premier rendu (la photo du salon)
-    house.capture(); city.env(outEnv()); hookShadow();
+    const an = renderer.capabilities.getMaxAnisotropy();   // images nettes même vues de biais
+    scene.traverse(o => [].concat(o.material || []).forEach(m => ['map', 'normalMap'].forEach(k => { if (m[k]) m[k].anisotropy = an; })));
+    await compileBg();
+    grassField(); shadowFlags(); renderer.shadowMap.needsUpdate = true;   // la carte d'ombre se calcule au premier rendu (la photo du salon)
+    house.capture(); await frame(); city.env(outEnv()); hookShadow();
   }
 
   // l'ombre du soleil : une seule carte, calculée une fois (le soleil et les bâtiments ne bougent pas) et cadrée sur la ville, la
@@ -97,6 +176,25 @@ vec3 grass(vec3 c, vec2 p, float L){
     for (const x of [-112, 112]) for (const y of [-8, 72]) for (const z of [-72, 216]) b.expandByPoint(v.set(x, y, z).applyMatrix4(inv));
     Object.assign(c, { left: b.min.x, right: b.max.x, bottom: b.min.y, top: b.max.y, near: -b.max.z - 5, far: -b.min.z + 5 }); c.updateProjectionMatrix();
     s.mapSize.setScalar(Q > 1 ? 4096 : 2048); s.bias = -.0003; s.normalBias = .1; sunL.castShadow = true;
+    // ombres réalistes (PCSS) : on cherche à quelle distance se trouve ce qui fait l'ombre, et la pénombre s'élargit avec elle,
+    // nette au pied d'un arbre, floue au bout de l'ombre d'une tour ; soleil grossi deux fois pour la douceur
+    const W = c.right - c.left, H = c.top - c.bottom, D = c.far - c.near, v2 = (x, y) => `vec2(${x.toFixed(6)}, ${y.toFixed(6)})`;
+    const SC = T.ShaderChunk, head = 'float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowBias, float shadowRadius, vec4 shadowCoord ) {', soft = '#elif defined( SHADOWMAP_TYPE_PCF_SOFT )';
+    console.assert(SC.shadowmap_pars_fragment.split(head).length === 2 && SC.shadowmap_pars_fragment.split(soft).length === 2, 'ombres : morceau de three.js inattendu');
+    SC.shadowmap_pars_fragment = SC.shadowmap_pars_fragment.replace(head, `#if defined( SHADOWMAP_TYPE_PCF_SOFT )
+float pcss( sampler2D sm, vec4 sc ) {
+  float a = 6.2832*fract( 52.9829189*fract( dot( floor( sc.xy*16384. ), vec2( .06711056, .00583715 ) ) ) ), zb = 0., nb = 0., s = 0., cb = ${(3 * (W + H) / 2 / D).toFixed(5)};
+  mat2 R = mat2( cos( a ), sin( a ), -sin( a ), cos( a ) );
+  for ( int i = 0; i < 12; i ++ ) { float t = float( i )*2.39996; vec2 o = R*vec2( cos( t ), sin( t ) )*sqrt( ( float( i ) + .5 )/12. )*${v2(4 / W, 4 / H)};
+    float d = unpackRGBAToDepth( textureLod( sm, sc.xy + o, 0. ) ), b = step( d, sc.z - length( o )*cb - .0002 ); zb += d*b; nb += b; }
+  if ( nb < .5 ) return 1.;
+  vec2 w = clamp( ( sc.z - zb/nb )*${v2(D * .02 / W, D * .02 / H)}, vec2( ${(2 / 4096).toFixed(6)} ), ${v2(1.5 / W, 1.5 / H)} );
+  for ( int i = 0; i < 20; i ++ ) { float t = float( i )*2.39996; vec2 o = R*vec2( cos( t ), sin( t ) )*sqrt( ( float( i ) + .5 )/20. )*w;
+    s += step( sc.z - length( o )*cb, unpackRGBAToDepth( textureLod( sm, sc.xy + o, 0. ) ) ); }
+  return s/20.;
+}
+#endif
+` + head).replace(soft, soft + '\n\t\t\tshadow = pcss( shadowMap, shadowCoord );\n\t\t#elif 0');
     SH.shX.value = s.matrix;
   }
   // projette une ombre ce qui est opaque et immobile ; la reçoit ce qui est éclairé dehors (pas l'intérieur du salon, qui a ses
@@ -128,29 +226,75 @@ vec3 grass(vec3 c, vec2 p, float L){
   // brille (une pyramide d'images de plus en plus petites, floutées puis recomposées), couleurs un peu adoucies, blancs qui
   // s'arrondissent au lieu de saturer, léger vignetage et grain de pellicule
   function makePost() {
-    const gl2 = renderer.capabilities.isWebGL2, type = gl2 && renderer.extensions.has('EXT_color_buffer_float') ? T.HalfFloatType : T.UnsignedByteType;
-    const main = new T.WebGLRenderTarget(2, 2, { type, samples: gl2 ? 4 : 0 }), mips = [...Array(6)].map(() => new T.WebGLRenderTarget(2, 2, { type, depthBuffer: false }));
+    const type = renderer.extensions.has('EXT_color_buffer_float') ? T.HalfFloatType : T.UnsignedByteType;
+    const rt = (o = {}) => new T.WebGLRenderTarget(2, 2, { type, depthBuffer: false, ...o });
+    const main = rt({ samples: 4, depthBuffer: true }), mips = [...Array(6)].map(() => rt()), aoRT = rt(), aoB = rt(), rays = rt();
+    main.depthTexture = new T.DepthTexture(2, 2);   // la profondeur lissée, lue par l'occlusion, la brume et le fondu des rayons
     const qs = new T.Scene(), qc = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1), quad = new T.Mesh(new T.PlaneGeometry(2, 2)); quad.frustumCulled = false; qs.add(quad);
     const sh = (fs, u, x) => new T.ShaderMaterial({ vertexShader: 'varying vec2 vu; void main(){ vu = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: fs, uniforms: u, depthTest: false, depthWrite: false, ...x });
     const TAP = 'uniform sampler2D src; uniform vec2 px; varying vec2 vu; vec3 f(vec2 o){ return texture2D(src, vu + o*px).rgb; }\n';
+    // position dans le repère de la caméra, retrouvée depuis la profondeur ; bruit entrelacé (Jimenez) pour tourner les échantillons
+    const VP = `uniform sampler2D dep; uniform mat4 pInv; varying vec2 vu;
+vec3 vp(vec2 uv){ vec4 p = pInv*vec4(vec3(uv, textureLod(dep, uv, 0.).r)*2. - 1., 1.); return p.xyz/p.w; }
+float ign(vec2 f){ return fract(52.9829189*fract(dot(f, vec2(.06711056, .00583715)))); }\n`;
+    const pInv = { value: new T.Matrix4() }, dep = { value: main.depthTexture }, full = { value: new T.Vector2() }, asp = { value: 1 }, proj = { value: new T.Vector3() };
+    // occlusion ambiante : douze échantillons dans un disque d'environ un mètre autour de chaque point, à demi-résolution ;
+    // les coins, le pied des murs et le dessous des objets s'assombrissent comme sous un vrai ciel
+    const ao = sh(VP + `uniform vec2 px; uniform float asp; uniform vec3 proj;
+void main(){ float d = texture2D(dep, vu).r; if (d > .99999) { gl_FragColor = vec4(1.); return; }
+ vec3 P = vp(vu), l = vp(vu - vec2(px.x, 0.)), r = vp(vu + vec2(px.x, 0.)), b = vp(vu - vec2(0., px.y)), t = vp(vu + vec2(0., px.y));
+ vec3 N = normalize(cross(abs(r.z - P.z) < abs(P.z - l.z) ? r - P : P - l, abs(t.z - P.z) < abs(P.z - b.z) ? t - P : P - b));
+ float rad = 1.1, R = min(rad*proj.x*.5/-P.z, .1), a0 = ign(gl_FragCoord.xy)*6.2832, o = 0.;
+ for (int i = 0; i < 12; i++) { float a = a0 + float(i)*2.39996;
+  vec3 v = vp(vu + vec2(cos(a)/asp, sin(a))*sqrt((float(i) + .5)/12.)*R) - P; float vv = dot(v, v);
+  o += max(dot(v, N)*inversesqrt(vv + 1e-4) - .12, 0.)*clamp(1. - vv/(rad*rad*2.), 0., 1.); }
+ gl_FragColor = vec4(vec3(mix(max(1. - o/12.*2.4, 0.), 1., smoothstep(60., 110., -P.z))), 1.); }`,
+      { dep, pInv, px: full, asp, proj });
+    // flou 4 × 4 qui efface le bruit sans baver d'un objet sur un autre plus loin
+    const blur = sh(`uniform sampler2D src, dep; uniform vec2 px; uniform vec3 proj; varying vec2 vu;
+float lz(vec2 uv){ return proj.z/(textureLod(dep, uv, 0.).r*2. - 1. + proj.y); }
+void main(){ float z0 = lz(vu), s = 0., w = 0.;
+ for (int i = -2; i < 2; i++) for (int j = -2; j < 2; j++) { vec2 o = (vec2(i, j) + .5)*px; float k = max(1. - abs(lz(vu + o) - z0)/(.04*z0 + .05), 0.) + 1e-3; s += textureLod(src, vu + o, 0.).r*k; w += k; }
+ gl_FragColor = vec4(vec3(s/w), 1.); }`, { src: { value: aoRT.texture }, dep, px: { value: new T.Vector2() }, proj });
+    // rayons de soleil : chaque pixel remonte vers le soleil et ramasse la lumière du disque et du ciel qui l'entoure ; ce qui
+    // passe devant (tours, feuillages, montants de la baie) découpe des faisceaux
+    const ray = sh(`uniform sampler2D src, dep; uniform vec2 sun; uniform float on, asp; varying vec2 vu;
+float ign(vec2 f){ return fract(52.9829189*fract(dot(f, vec2(.06711056, .00583715)))); }
+void main(){ vec2 d = (sun - vu)/48., p = vu + d*ign(gl_FragCoord.xy); float a = 0., w = 1.;
+ for (int i = 0; i < 48; i++) { vec2 q = (p - sun)*vec2(asp, 1.); float in_ = step(0., p.x)*step(p.x, 1.)*step(0., p.y)*step(p.y, 1.);
+  a += max(dot(textureLod(src, p, 0.).rgb, vec3(.2126, .7152, .0722)) - .9, 0.)*step(.99999, textureLod(dep, p, 0.).r)*exp(-dot(q, q)*5.)*w*in_; w *= .965; p += d; }
+ gl_FragColor = vec4(vec3(a/48.*on), 1.); }`, { src: { value: main.texture }, dep, sun: { value: new T.Vector2() }, on: { value: 0 }, asp });
     const down = sh(TAP + `uniform float th;
 void main(){ vec3 c = (f(vec2(0.))*4. + f(vec2(-1., -1.)) + f(vec2(1., -1.)) + f(vec2(-1., 1.)) + f(vec2(1., 1.)))/8.;
  if (th > 0.) c *= smoothstep(th, th + .9, dot(c, vec3(.2126, .7152, .0722)));   // seul ce qui dépasse le blanc brille
  gl_FragColor = vec4(min(c, vec3(12.)), 1.); }`, { src: { value: null }, px: { value: new T.Vector2() }, th: { value: 0 } });
     const up = sh(TAP + `void main(){ gl_FragColor = vec4((f(vec2(-2., 0.)) + f(vec2(2., 0.)) + f(vec2(0., -2.)) + f(vec2(0., 2.))
  + (f(vec2(-1., 1.)) + f(vec2(1., 1.)) + f(vec2(-1., -1.)) + f(vec2(1., -1.)))*2.)/12., 1.); }`, { src: { value: null }, px: { value: new T.Vector2() } }, { blending: T.AdditiveBlending });
-    const fin = sh(`uniform sampler2D scene; uniform sampler2D bloom; uniform float t; uniform vec2 res; varying vec2 vu;
+    // composition : occlusion, voile d'air bleuté qui s'éclaire en regardant vers le soleil, halo, rayons, puis le grain « 2007 »
+    const fin = sh(VP + `uniform sampler2D scene, bloom, occ, rays; uniform float t; uniform vec2 res; uniform vec3 sunV, fogC;
 float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233)))*43758.5453); }
-void main(){ vec3 c = texture2D(scene, vu).rgb + texture2D(bloom, vu).rgb*.1;
+void main(){ vec3 c = texture2D(scene, vu).rgb, sc = vec3(1., .965, .88); float d = texture2D(dep, vu).r;
+ c *= mix(1., texture2D(occ, vu).r, .9);
+ if (d < .99999) { vec3 P = vp(vu); float L = length(P), m = pow(max(dot(P/L, sunV), 0.), 5.);
+  c = mix(c, fogC + sc*m*.5, (1. - exp(-L/650.))*.25); }
+ c += texture2D(bloom, vu).rgb*.1 + texture2D(rays, vu).rgb*sc*.3;
  c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .97);
  vec3 e = max(c - .8, 0.); c = min(c, .8) + .2*(1. - exp(-e/.2));
  c *= 1. - .2*smoothstep(.4, 1.1, length((vu - .5)*vec2(res.x/res.y, 1.)));
  c += (h(vu*res + fract(t*7.31)*91.7) - .5)*.035;
- gl_FragColor = vec4(c, 1.); }`, { scene: { value: main.texture }, bloom: { value: mips[0].texture }, t: TU, res: { value: new T.Vector2() } });
+ gl_FragColor = vec4(c, 1.); }`, { scene: { value: main.texture }, bloom: { value: mips[0].texture }, occ: { value: aoB.texture }, rays: { value: rays.texture },
+      dep, pInv, t: TU, res: { value: new T.Vector2() }, sunV: { value: new T.Vector3() }, fogC: { value: new T.Vector3(FOG.r, FOG.g, FOG.b) } });
     const pass = (m, rt) => { quad.material = m; renderer.setRenderTarget(rt); renderer.render(qs, qc); };
+    const sp = new T.Vector3(), fw = new T.Vector3();
     return {
       main,
       run() {
+        const P = cam.projectionMatrix.elements;
+        pInv.value.copy(cam.projectionMatrixInverse); proj.value.set(P[5], P[10], P[14]); asp.value = cam.aspect;
+        fin.uniforms.sunV.value.copy(SUN).transformDirection(cam.matrixWorldInverse);
+        sp.copy(SUN).multiplyScalar(1000).add(cam.position).project(cam); ray.uniforms.sun.value.set(sp.x*.5 + .5, sp.y*.5 + .5);
+        cam.getWorldDirection(fw); ray.uniforms.on.value = sp.z < 1 ? T.MathUtils.smoothstep(fw.dot(SUN), .35, .8) : 0;   // seulement face au soleil
+        pass(ao, aoRT); pass(blur, aoB); if (ray.uniforms.on.value > 0) pass(ray, rays); else { renderer.setRenderTarget(rays); renderer.clear(); }
         let src = main;
         mips.forEach((m, i) => { const u = down.uniforms; u.src.value = src.texture; u.px.value.set(1 / src.width, 1 / src.height); u.th.value = i ? 0 : 1.15; pass(down, m); src = m; });
         renderer.autoClear = false;   // en remontant, chaque niveau s'ajoute au précédent
@@ -158,7 +302,11 @@ void main(){ vec3 c = texture2D(scene, vu).rgb + texture2D(bloom, vu).rgb*.1;
         renderer.autoClear = true;
         pass(fin, null);
       },
-      resize(w, h) { main.setSize(w, h); mips.forEach((m, i) => m.setSize(Math.max(1, w >> i + 1), Math.max(1, h >> i + 1))); fin.uniforms.res.value.set(w, h); }
+      resize(w, h) {
+        main.setSize(w, h); mips.forEach((m, i) => m.setSize(Math.max(1, w >> i + 1), Math.max(1, h >> i + 1)));
+        aoRT.setSize(w >> 1, h >> 1); aoB.setSize(w >> 1, h >> 1); rays.setSize(w >> 2, h >> 2);
+        full.value.set(1 / w, 1 / h); blur.uniforms.px.value.set(2 / w, 2 / h); fin.uniforms.res.value.set(w, h);
+      }
     };
   }
   function draw() {
@@ -217,13 +365,109 @@ void main(){ vec3 n = normalize(d); float h = max(n.y, 0.);
  if (vW.y < .1) { float dep = max(-vW.y, 0.);
    totalEmissiveRadiance += vec3(.45,.9,1.)*(cauw(vW.xz*.3, t, .3)*.6 + cauw(vW.xz*.55 + 4., t*1.2, .3)*.4)*exp(-dep*.2)*(1. - smoothstep(-.1, .1, vW.y))*.6; }`);
     };
-    const tm = new T.Mesh(g, m); tm.userData.noCast = true; scene.add(tm);   // le relief reçoit les ombres sans s'en faire (acné)
+    detail(m, 'grass');
+    const tm = terrainMesh = new T.Mesh(g, m); tm.userData.noCast = true; scene.add(tm);   // le relief reçoit les ombres sans s'en faire (acné)
+    // le maillage du sol pour l'herbe : hauteur et teinte de chaque sommet (321 × 321, rangées de z croissant)
+    const td = new Float32Array(p.count * 4);
+    for (let i = 0; i < p.count; i++) { td[i * 4] = p.getY(i); td[i * 4 + 1] = col[i * 3]; td[i * 4 + 2] = col[i * 3 + 1]; td[i * 4 + 3] = col[i * 3 + 2]; }
+    terTex = new T.DataTexture(td, 321, 321, T.RGBAFormat, T.FloatType); terTex.needsUpdate = true;
+  }
+  // l'herbe en vrais brins autour de la caméra : des carreaux de 2 m qui la suivent, chaque brin posé sur le maillage du sol (lu
+  // dans une texture, triangle par triangle), couché par le vent, sombre au pied, clair et translucide à la pointe, quelques
+  // fleurs ; il ne pousse ni sur le sable ni sous ce qui est posé au sol (allées, bâtiments, bassins) : une photo prise une fois
+  // d'en dessous donne la hauteur de la première surface au-dessus du sol
+  function grassField() {
+    if (!renderer.capabilities.isWebGL2) return;   // shortcut: pas d'herbe en WebGL 1 (texture flottante lue par le vertex shader)
+    const S = 2, NB = Q > 1 ? 110 : 44, RG = Q > 1 ? 32 : 22, n = Math.ceil(RG / S) * 2;
+    const cov = new T.WebGLRenderTarget(2048, 2048, { minFilter: T.NearestFilter, magFilter: T.NearestFilter, generateMipmaps: false });
+    const cc = new T.OrthographicCamera(-200, 200, 240, -240, 1, 400);   // x de -200 à 200, z de -220 à 260, vue d'en dessous
+    cc.position.set(0, -60, 20); cc.up.set(0, 0, 1); cc.lookAt(0, 100, 20); cc.updateMatrixWorld();
+    const hide = [], cl = new T.Color(), ca = renderer.getClearAlpha(); renderer.getClearColor(cl);
+    scene.traverse(o => { if (o.visible && (o.isInstancedMesh || o.isPoints || o.isSprite || o === water || o === terrainMesh)) { o.visible = false; hide.push(o); } });
+    scene.overrideMaterial = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking, side: T.DoubleSide });
+    renderer.setRenderTarget(cov); renderer.setClearColor(0xffffff, 1); renderer.clear(); renderer.render(scene, cc);
+    scene.overrideMaterial = null; renderer.setRenderTarget(null); renderer.setClearColor(cl, ca); hide.forEach(o => { o.visible = true; });
+    // un brin : 3 étages de 2 sommets et une pointe ; position = (numéro du brin, hauteur relative, côté)
+    const P = [], I = [];
+    for (let b = 0; b < NB; b++) {
+      const k = b * 7;
+      [0, 1 / 3, 2 / 3].forEach(v => P.push(b, v, -1, b, v, 1)); P.push(b, 1, 0);
+      I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, k + 2, k + 3, k + 4, k + 3, k + 5, k + 4, k + 4, k + 5, k + 6);
+    }
+    const g = new T.InstancedBufferGeometry(), tl = [];
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) tl.push(i - n / 2, j - n / 2);
+    g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.setIndex(I);
+    g.setAttribute('tile', new T.InstancedBufferAttribute(new Float32Array(tl), 2)); g.instanceCount = n * n;
+    const m = new T.ShaderMaterial({ side: T.DoubleSide,
+      uniforms: { ter: { value: terTex }, cov: { value: cov.texture }, covM: { value: new T.Matrix4().multiplyMatrices(cc.projectionMatrix, cc.matrixWorldInverse) },
+        cen: { value: new T.Vector2() }, t: TU, RG: { value: RG }, ...SH },
+      vertexShader: `#include <packing>
+uniform sampler2D ter, cov; uniform mat4 covM; uniform vec2 cen; uniform float t, RG; attribute vec2 tile;
+varying vec3 vW, vC, vN, vH; varying float vV, vF, vR;
+${GRASS}
+float h1(vec2 p){ vec3 q = fract(p.xyx*.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y)*q.z); }
+vec4 terr(vec2 xz){ vec2 g = (xz + 1300.)/8.125, i = floor(g), f = g - i;
+ vec4 a = texture2D(ter, (i + .5)/321.), b = texture2D(ter, (i + vec2(.5, 1.5))/321.), c = texture2D(ter, (i + 1.5)/321.), d = texture2D(ter, (i + vec2(1.5, .5))/321.);
+ return f.x + f.y < 1. ? a + (d - a)*f.x + (b - a)*f.y : c + (b - c)*(1. - f.x) + (d - c)*(1. - f.y); }
+void main(){ float b = position.x, v = position.y, sd = position.z;
+ vec2 tw = cen + tile*2., tid = floor(tw*.5 + .5);
+ float r1 = h1(tid*1.37 + b*7.13), r2 = h1(tid*3.71 + b*1.91 + 17.), r3 = h1(tid*2.13 + b*5.37 + 41.), r4 = h1(tid*.73 + b*9.41 + 71.);
+ vec2 root = tw + vec2(r1, r2)*2.; vec4 tr = terr(root); float H = tr.x;
+ vec4 q = covM*vec4(root.x, H, root.y, 1.); vec2 cu = q.xy*.5 + .5;
+ // la surface la plus basse sur 5 points autour du pied (un texel fait 20 cm) : pas de brin qui dépasse au ras d'un mur ou d'une allée
+ float top = 1e4;
+ if (cu.x > 0. && cu.x < 1. && cu.y > 0. && cu.y < 1.) { vec2 e = vec2(1.6/2048., 0.);
+  top = -59. + 399.*min(unpackRGBAToDepth(texture2D(cov, cu)), min(min(unpackRGBAToDepth(texture2D(cov, cu + e.xy)), unpackRGBAToDepth(texture2D(cov, cu - e.xy))),
+   min(unpackRGBAToDepth(texture2D(cov, cu + e.yx)), unpackRGBAToDepth(texture2D(cov, cu - e.yx))))); }
+ float L = distance(root, cameraPosition.xz), lush = gvn(root*.07);
+ float k = smoothstep(1.7, 2.6, H)*step(H + .9, top)*(1. - smoothstep(RG*.65, RG, L))*step(r3, .55 + .45*lush);
+ float fl = step(.984 - .09*smoothstep(.5, .8, gvn(root*.05 + 3.)), r4)*step(L, 26.), hg = (.2 + .34*r4)*(.65 + .7*lush)*k;   // fleurs par taches
+ float w = (.03 + .035*r1)*(1. - v*v*.85)*step(.001, k);
+ float a = (r1 + r2)*6.2832; vec2 dir = vec2(cos(a), sin(a)), sdv = vec2(-dir.y, dir.x);
+ float wind = sin(t*1.6 + dot(root, vec2(.21, .13)))*.5 + sin(t*2.7 + root.x*.7 + root.y*.4)*.25 + .35;
+ vec2 bend = dir*(.12 + .4*r3) + vec2(.93, .37)*wind*.32;
+ vec3 P = vec3(root.x + sdv.x*sd*w + bend.x*v*v*hg, H - .04 + v*hg*(1. - .3*dot(bend, bend)), root.y + sdv.y*sd*w + bend.y*v*v*hg);
+ vN = normalize(vec3(dir.x*.55 + bend.x*v, 1., dir.y*.55 + bend.y*v)); vH = P; vR = 1.;
+ if (fl > .5) {   // une fleur : les 7 sommets du brin font le tour d'une corolle, dans l'ordre de la bande de triangles
+  float s = sd == 0. ? 6. : floor(v*3. + .5)*2. + step(0., sd), p = mod(s, 2.) > .5 ? (s + 1.)*.5 : (s < .5 ? 0. : 7. - s*.5), an = p/7.*6.2832 + r1*6.2832;
+  vH = vec3(root.x + bend.x*.15*k, H + (.34 + .22*r3)*k, root.y + bend.y*.15*k); vR = (.09 + .05*r2)*k;
+  P = vH + vec3(cos(an), .25*sin(an + r3*6.), sin(an))*vR; vN = vec3(0., 1., 0.); v = .5; }
+ vW = P; vC = tr.yzw; vV = v; vF = fl*(1. + floor(r2*4.));
+ gl_Position = projectionMatrix*viewMatrix*vec4(P, 1.); }`,
+      fragmentShader: `uniform float t; varying vec3 vW, vC, vN, vH; varying float vV, vF, vR;
+${GRASS}${SHD}
+void main(){ vec3 s = ${sunW}, v = normalize(vW - cameraPosition), n = normalize(vN);
+ vec3 base = grass(vC, vW.xz, 80.), c = base*mix(.72, 1.22, vV);   // la teinte du sol dessous, sans ses fleurs peintes
+ if (vF > .5) { vec2 d = vW.xz - vH.xz; float r = length(d)/max(vR, 1e-4), th = atan(d.y, d.x);   // cœur jaune, cinq pétales
+  vec3 pc = vF < 1.5 ? vec3(1., .45, .7) : vF < 2.5 ? vec3(1., .85, .25) : vF < 3.5 ? vec3(.75, .55, 1.) : vec3(1.);
+  c = mix(vec3(1., .75, .15), pc*(.78 + .22*abs(cos(th*2.5))), smoothstep(.25, .35, r)); }
+ float vis = sunVis(vW, vec3(0., 1., 0.));
+ c = c*(mix(vec3(.62,.83,.78), vec3(.78,.93,1.), .5 + .5*n.y)*.95 + vec3(1.,.965,.88)*1.05*max(dot(n, s), 0.)*vis)
+  + base*vec3(1.,.95,.7)*pow(max(dot(v, s), 0.), 3.)*vV*.6*vis;   // la pointe s'allume à contre-jour
+ gl_FragColor = vec4(c, 1.); }` });
+    grassMesh = new T.Mesh(g, m); grassMesh.frustumCulled = false; grassMesh.userData.noCast = true; grassMesh.layers.set(1);   // le reflet de l'eau l'ignore
+    scene.add(grassMesh);
+  }
+  // suit la caméra par pas de 2 m ; inutile vue de haut
+  function grassFollow() {
+    if (!grassMesh) return;
+    grassMesh.visible = cam.position.y - ground(cam.position.x, cam.position.z) < 30;
+    grassMesh.material.uniforms.cen.value.set(Math.round(cam.position.x / 2) * 2, Math.round(cam.position.z / 2) * 2);
   }
 
   // l'eau du lac, le cœur du décor : reflet net de la scène (rendue à part depuis sous la surface) que les vagues déforment, eau
   // turquoise et claire sur le sable qui fonce en bleu profond au large, éclats et scintillements du soleil, ronds et écume autour
   // de ce qui flotte ; transparente au bord, on voit le fond
-  const rrt = new T.WebGLRenderTarget(16, 16), rcam = new T.PerspectiveCamera(), rclip = [new T.Plane(new T.Vector3(0, 1, 0), 0)], rv = new T.Vector2(), rp = new T.Vector3(), rl = new T.Vector3(), rrot = new T.Matrix4();
+  // coupe une vue par un plan (repère monde, côté gardé vers la normale) pris pour plan proche, comme le Reflector de three.js :
+  // changer renderer.clippingPlanes entre deux rendus ferait réévaluer chaque matériau à chaque image
+  const obP = new T.Plane(), obQ = new T.Vector4(), obV = new T.Vector4();
+  function oblique(c, nx, ny, nz, d) {
+    const e = c.projectionMatrix.elements, n = obP.setComponents(nx, ny, nz, d).applyMatrix4(c.matrixWorldInverse).normal;
+    obQ.set((Math.sign(n.x) + e[8]) / e[0], (Math.sign(n.y) + e[9]) / e[5], -1, (1 + e[10]) / e[14]);
+    obV.set(n.x, n.y, n.z, obP.constant); obV.multiplyScalar(2 / obV.dot(obQ));
+    e[2] = obV.x; e[6] = obV.y; e[10] = obV.z + 1; e[14] = obV.w;
+  }
+  const rrt = new T.WebGLRenderTarget(16, 16), rcam = new T.PerspectiveCamera(), rv = new T.Vector2(), rp = new T.Vector3(), rl = new T.Vector3(), rrot = new T.Matrix4();
   function makeWater() {
     const n2 = v => v.toFixed(2);
     const m = new T.ShaderMaterial({ transparent: true, uniforms: { t: TU, sun: { value: SUN }, fogC: { value: FOG }, refl: { value: rrt.texture }, texM: { value: new T.Matrix4() }, useR: { value: 0 }, rings: { value: [...Array(16)].map(() => new T.Vector3()) }, ...SH },
@@ -254,6 +498,8 @@ void main(){ vec2 p = P.xz; vec3 v = normalize(P - cameraPosition); float L = le
  float vis = sunVis(P, vec3(0., 1., 0.));   // à l'ombre des tours et des boules : ni éclat ni scintillement, eau un peu plus sombre
  vec3 c = mix(body*(.8 + .2*vis), rc, min(1., .12 + fr));
  float s = max(dot(r, sun), 0.); c += vec3(1.,.97,.9)*(pow(s, 600.)*8. + pow(s, 60.)*.3)*vis;
+ // à contre-jour, la lumière traverse le flanc des vagues tourné vers nous : vert d'eau lumineux, surtout là où c'est peu profond
+ c += vec3(.12,.7,.6)*pow(max(dot(v, sun), 0.), 3.)*clamp(.35 + 3.*dot(g, -normalize(v.xz)), 0., 1.)*(1. - .6*dk)*k*.45*vis;
  c += vec3(1.)*step(.985, h21(floor(p*3.) + floor(t*6.)))*pow(s, 18.)*k*1.5*vis;
  fo = max(fo, (1. - smoothstep(.04, .22, abs(dep - .3 - .1*sin(t*1.2 + p.x*.2))))*(.35 + .65*vn(p*1.4 + t*.8))*.7);
  c = mix(c, vec3(.97,1.,1.), fo*.85);
@@ -278,11 +524,23 @@ void main(){ vec2 p = P.xz; vec3 v = normalize(P - cameraPosition); float L = le
     rcam.lookAt(rl); rcam.near = cam.near; rcam.far = cam.far; rcam.projectionMatrix.copy(cam.projectionMatrix);
     rcam.updateMatrixWorld(); rcam.matrixWorldInverse.copy(rcam.matrixWorld).invert();
     u.texM.value.set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, .5, .5, 0, 0, 0, 1).multiply(rcam.projectionMatrix).multiply(rcam.matrixWorldInverse);
-    water.visible = false; renderer.clippingPlanes = rclip; renderer.setRenderTarget(rrt); renderer.clear(); renderer.render(scene, rcam);
-    renderer.setRenderTarget(null); renderer.clippingPlanes = []; water.visible = true;
+    oblique(rcam, 0, 1, 0, 0);
+    water.visible = false; renderer.setRenderTarget(rrt); renderer.clear(); renderer.render(scene, rcam);
+    renderer.setRenderTarget(null); water.visible = true;
   }
 
   const canvasTex = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); return new T.CanvasTexture(c); };
+  // carte de normales tirée d'une image : ce qui est clair est en relief (nervures, côtes) ; k : force du relief
+  const normTex = (cv, k) => {
+    const w = cv.width, h = cv.height, s = cv.getContext('2d').getImageData(0, 0, w, h).data, L = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) L[i] = (s[i * 4] * .3 + s[i * 4 + 1] * .59 + s[i * 4 + 2] * .11) * s[i * 4 + 3] / 65025;
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'), im = g.createImageData(w, h), d = im.data;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x, nx = -(L[i - x + Math.min(x + 1, w - 1)] - L[i - x + Math.max(x - 1, 0)]) * k, ny = (L[Math.min(y + 1, h - 1) * w + x] - L[Math.max(y - 1, 0) * w + x]) * k, l = Math.sqrt(nx * nx + ny * ny + 1);
+      d[i * 4] = (nx / l * .5 + .5) * 255; d[i * 4 + 1] = (ny / l * .5 + .5) * 255; d[i * 4 + 2] = (.5 / l + .5) * 255; d[i * 4 + 3] = 255;
+    }
+    g.putImageData(im, 0, 0); return new T.CanvasTexture(c);
+  };
   // verre irisé : bord lumineux, film de savon arc-en-ciel, point de soleil
   const glassMat = (tint, base) => new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide,
     uniforms: { sun: { value: SUN }, tint: { value: new T.Color(tint) }, base: { value: base } },
@@ -301,6 +559,28 @@ void main(){ vec3 n = normalize(N), v = normalize(V); if (!gl_FrontFacing) n = -
  float s = pow(max(dot(reflect(-v, n), sun), 0.), 90.);
  float a = (base + rim*.8 + s) * (1. - smoothstep(400., 1200., length(V)));
  gl_FragColor = vec4(c + s*1.6, clamp(a, 0., 1.)); }` });
+  // bulle de savon : entièrement transparente au centre ; seul le bord, vu de biais, montre le film irisé (des remous de
+  // couleurs qui glissent et s'épaississent vers le bas), plus un reflet de fenêtre devant et un plus petit sur la paroi du fond
+  const bubbleMat = () => new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, uniforms: { sun: { value: SUN }, t: TU },
+    vertexShader: `varying vec3 N; varying vec3 V; varying vec3 vO; varying vec3 vN; varying float S;
+void main(){ mat4 m = modelMatrix;
+#ifdef USE_INSTANCING
+ m = m * instanceMatrix;
+#endif
+ vec4 w = m*vec4(position,1.); N = normalize(mat3(m)*normal); V = cameraPosition - w.xyz; vO = normalize(position); vN = normalize(mat3(viewMatrix)*N);
+ S = fract(sin(dot(m[3].xyz, vec3(12.9898, 78.233, 37.719)))*43758.5453);
+ gl_Position = projectionMatrix*viewMatrix*w; }`,
+    fragmentShader: `uniform vec3 sun; uniform float t; varying vec3 N; varying vec3 V; varying vec3 vO; varying vec3 vN; varying float S;
+void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN); if (!gl_FrontFacing) { n = -n; q = -q; }
+ float f = max(1. - abs(dot(n, v)), 0.), rim = pow(f, 3.5);
+ float th = .45 + .5*(1. - o.y)*.5 + .18*sin(o.x*5. + sin(o.y*4. + t*.7 + S*6.)*1.6 + t*.3) + .12*sin(o.z*6. - o.y*3. + t*.5 + S*9.);
+ vec3 ir = .5 + .5*cos(6.2832*(th*1.7 + vec3(0., .33, .67)));
+ vec3 c = mix(vec3(1.), ir, .8);
+ vec2 h = gl_FrontFacing ? q.xy - vec2(-.36, .42) : q.xy - vec2(.3, -.36);
+ float win = (1. - smoothstep(0., .1, length(max(abs(h*vec2(1., 1.3)) - vec2(.11, .07), 0.))))*(gl_FrontFacing ? .75 : .3);
+ float s = pow(max(dot(reflect(-v, n), sun), 0.), 120.);
+ float a = (rim*.75 + win + s)*(1. - smoothstep(400., 1200., length(V)));
+ gl_FragColor = vec4(c*(1. + .25*rim) + win + s*1.6, clamp(a, 0., 1.)); }` });
   const sfx = (p) => window.sfx && window.sfx.pop(p);
   const o = new T.Object3D();
 
@@ -327,7 +607,7 @@ void main(){ vec3 n = normalize(N), v = normalize(V); if (!gl_FrontFacing) n = -
     // bulles de savon géantes qui montent ; un clic les fait éclater
     const NB = 160, bg = new T.SphereGeometry(1, 28, 18), seeds = new Float32Array(NB).map(() => Math.random());
     bg.setAttribute('seed', new T.InstancedBufferAttribute(seeds, 1));
-    const bubbles = new T.InstancedMesh(bg, glassMat(0xbff4ff, .02), NB);
+    const bubbles = new T.InstancedMesh(bg, bubbleMat(), NB);
     bubbles.instanceMatrix.setUsage(T.DynamicDrawUsage); bubbles.frustumCulled = false; scene.add(bubbles);
     const fresh = (b, any) => { const a = rnd(0, 6.283), r = Math.sqrt(Math.random()) * 230; b.x = Math.cos(a) * r; b.z = Math.sin(a) * r; if (Math.hypot((b.x - HX) / 1.45, b.z - HZ) < 42) b.z -= 90;
       b.y = any ? rnd(Math.max(ground(b.x, b.z), 0), 75) : Math.max(ground(b.x, b.z), 0) - 1; b.s = rnd(.6, 3); b.v = rnd(.8, 2.6); b.ph = rnd(0, 6.3); b.g = any ? 1 : 0; return b; };
@@ -388,13 +668,13 @@ void main(){ vec3 n = normalize(N), v = normalize(V); if (!gl_FrontFacing) n = -
 
     // arbres ronds et brillants : autour du lac (15 % de plus qu'avant), puis semés jusqu'aux grandes collines du fond, de plus en
     // plus clairsemés, avec des couronnes moins détaillées
-    const trunkM = new T.MeshStandardMaterial({ color: 0x8a5a2b, roughness: .9 }), crownM = new T.MeshStandardMaterial({ color: 0xffffff, roughness: .32 }), cc = new T.Color();
-    [[368, 85, 340, 2], [560, 340, 720, 1]].forEach(([N, r0, r1, d]) => {
-      const trunk = new T.InstancedMesh(new T.CylinderGeometry(.22, .35, 3, 6).translate(0, 1.5, 0), trunkM, N), crown = new T.InstancedMesh(new T.IcosahedronGeometry(2.2, d), crownM, N);
+    const trunkM = detail(new T.MeshStandardMaterial({ color: 0x8a5a2b, roughness: .9 }), 'bark'), crownM = detail(new T.MeshStandardMaterial({ color: 0xffffff, roughness: .32 }), 'leaf'), cc = new T.Color();
+    [[368, 85, 340, 1], [560, 340, 720, 0]].forEach(([N, r0, r1, d]) => {
+      const trunk = new T.InstancedMesh(trunkG(), trunkM, N), crown = new T.InstancedMesh(crownG(d), crownM, N);
       let n = 0;
       for (let k = 0; n < N && k < N * 25; k++) {
         const a = rnd(0, 6.283), r = rnd(r0, r1), x = Math.cos(a) * r, z = Math.sin(a) * r, h = ground(x, z), s = rnd(.7, 1.7);
-        if (h < 2 || Math.hypot((x - HX) / 2.6, (z - HZ) / 1.35) < 44 || (Math.abs(x - HX) < 30 && z < HZ && z > HZ - 95) || DOMES.some(([dx, dz, R]) => Math.hypot(x - dx, z - dz) < R + 3)) continue;   // rien dans la ville (elle a ses arbres), devant la terrasse ni dans les serres
+        if (h < 2 || Math.hypot((x - HX) / 2.6, (z - HZ) / 1.35) < 44 || (Math.abs(x - HX) < 30 && z < HZ && z > HZ - 95) || CLEAR.some(([dx, dz, R]) => Math.hypot(x - dx, z - dz) < R + 3)) continue;   // rien dans la ville (elle a ses arbres), devant la terrasse ni dans les serres
         o.position.set(x, h - .2, z); o.scale.setScalar(s); o.rotation.set(0, rnd(0, 6), 0); o.updateMatrix(); trunk.setMatrixAt(n, o.matrix);
         o.position.y = h - .2 + 3.6 * s; o.scale.set(s, s * rnd(1, 1.35), s); o.updateMatrix(); crown.setMatrixAt(n, o.matrix);
         crown.setColorAt(n++, cc.setHSL(rnd(.24, .33), rnd(.6, .85), rnd(.36, .5)));
@@ -402,6 +682,83 @@ void main(){ vec3 n = normalize(N), v = normalize(V); if (!gl_FrontFacing) n = -
       // les instances sont loin de l'origine : pas d'élimination par la sphère englobante d'un seul arbre
       trunk.count = crown.count = n; trunk.frustumCulled = crown.frustumCulled = false; scene.add(trunk, crown);
     });
+
+    // palmiers sur la rive, penchés vers l'eau : tronc courbe annelé, évasé au pied, noix de coco, palmes découpées en folioles
+    const palmTex = canvasTex(512, 1024, g => {   // dessinée à 256 × 512, rendue deux fois plus fine
+      const w = 256, h = 512; g.scale(2, 2); g.lineCap = 'round';
+      for (let y = h - 6; y > 4; y -= 6) for (const s of [-1, 1]) {
+        g.strokeStyle = `hsl(${100 + rnd(-8, 10)},${55 + rnd(0, 20)}%,${30 + rnd(0, 14)}%)`; g.lineWidth = 5;
+        g.beginPath(); g.moveTo(w / 2, y); g.quadraticCurveTo(w / 2 + s * w * .3, y - 26, w / 2 + s * (w / 2 - 3), y - 58); g.stroke();
+      }
+      g.strokeStyle = '#7a8a3a'; g.lineWidth = 7; g.beginPath(); g.moveTo(w / 2, h); g.lineTo(w / 2, 0); g.stroke();
+    });
+    const palmTrunkM = detail(new T.MeshStandardMaterial({ vertexColors: true, roughness: .85 }), 'bark');
+    const frondM = detail(new T.MeshStandardMaterial({ map: palmTex, alphaTest: .5, alphaToCoverage: true, side: T.DoubleSide, roughness: .45 }), 'leaf');
+    const palmG = lean => {
+      const H = 7.5, cv = new T.QuadraticBezierCurve3(new T.Vector3(), new T.Vector3(lean * .25, H * .55, 0), new T.Vector3(lean, H, 0));
+      const TS = 28, RS = 8, tr = new T.TubeGeometry(cv, TS, .2, RS, false), p = tr.attributes.position, c = new T.Vector3(), q = new T.Vector3();
+      for (let i = 0; i <= TS; i++) {
+        const u = i / TS, k = (1.35 - .45 * u) * (i % 2 ? 1 : 1.12) * (1 + .7 * Math.max(0, 1 - u * 7)); cv.getPointAt(u, c);
+        for (let j = 0; j <= RS; j++) { const a = i * (RS + 1) + j; q.fromBufferAttribute(p, a).sub(c).multiplyScalar(k).add(c); p.setXYZ(a, q.x, q.y, q.z); }
+      }
+      const top = cv.getPoint(1), nuts = [0, 1.7, 3.3, 4.6].map(a => new T.SphereGeometry(.17, 10, 8).translate(top.x + Math.cos(a) * .3, top.y - .35, Math.sin(a) * .3));
+      const paint = (g, hex) => { const cl = new T.Color(hex), n = g.attributes.position.count; g.setAttribute('color', new T.BufferAttribute(new Float32Array(n * 3).map((_, i) => cl.toArray()[i % 3]), 3)); return g; };
+      const trunk = cat([paint(tr, 0xc9ad80), ...nuts.map(g => paint(g, 0x5e4020))]);
+      // les palmes : une bande pliée en V le long d'un arc qui monte puis retombe ; u en travers, v le long de la palme
+      const P = [], U = [], I = [], F = 9, R = 10;
+      for (let f = 0; f < F; f++) {
+        const a = f / F * 6.283 + rnd(-.2, .2), el = rnd(.35, .75), Lf = rnd(3.8, 4.8), dr = rnd(.9, 1.4), dx = Math.cos(a), dz = Math.sin(a), b = P.length / 3;
+        for (let r = 0; r <= R; r++) {
+          const t = r / R, x = top.x + dx * t * Lf, y = top.y + .1 + (Math.sin(el) * t - dr * t * t) * Lf, z = top.z + dz * t * Lf, w = .8 * Math.pow(Math.sin(Math.PI * Math.min(t * 1.08, 1)), .6) + .04;
+          for (const s of [-1, 0, 1]) { P.push(x - dz * s * w, y + Math.abs(s) * w * .3, z + dx * s * w); U.push((s + 1) / 2, t); }
+          if (r < R) { const k = b + r * 3; I.push(k, k + 3, k + 1, k + 1, k + 3, k + 4, k + 1, k + 4, k + 2, k + 2, k + 4, k + 5); }
+        }
+      }
+      const fr = new T.BufferGeometry(); fr.setAttribute('position', new T.Float32BufferAttribute(P, 3)); fr.setAttribute('uv', new T.Float32BufferAttribute(U, 2)); fr.setIndex(I); fr.computeVertexNormals();
+      return [trunk, fr];
+    };
+    const palms = [];
+    for (let k = 0; palms.length < 64 && k < 6000; k++) {
+      const a = rnd(0, 6.283), r = rnd(78, 125), x = Math.cos(a) * r, z = Math.sin(a) * r, h = ground(x, z);
+      if (h < .9 || h > 3.2 || Math.hypot((x - HX) / 2.6, (z - HZ) / 1.35) < 47 || (Math.abs(x - HX) < 36 && z > 30) || CLEAR.some(([dx, dz, R]) => Math.hypot(x - dx, z - dz) < R + 3) || palms.some(p => Math.hypot(p[0] - x, p[2] - z) < 4.5)) continue;
+      palms.push([x, h, z, rnd(.85, 1.25), Math.atan2(z, -x) + rnd(-.5, .5)]);   // le +x du palmier (son penchant) vers le lac
+    }
+    [1.3, 2.4].forEach((lean, v) => {
+      const [tg, fg] = palmG(lean), L = palms.filter((_, i) => i % 2 === v), tm = new T.InstancedMesh(tg, palmTrunkM, L.length), fm = new T.InstancedMesh(fg, frondM, L.length);
+      L.forEach(([x, h, z, s, ry], i) => { o.position.set(x, h - .3, z); o.rotation.set(0, ry, 0); o.scale.setScalar(s); o.updateMatrix(); tm.setMatrixAt(i, o.matrix); fm.setMatrixAt(i, o.matrix); });
+      tm.frustumCulled = fm.frustumCulled = false; scene.add(tm, fm);
+    });
+
+    // plantes tropicales : grandes feuilles en cœur (oreilles d'éléphant) sur de longues tiges, au pied des palmiers ; la ville
+    // s'en sert aussi près de ses buissons
+    const leafTex = canvasTex(256, 512, g => {
+      const w = 128, h = 256; g.scale(2, 2);
+      g.strokeStyle = '#4c8a2c'; g.lineWidth = 6; g.beginPath(); g.moveTo(w / 2, h); g.lineTo(w / 2, h * .62); g.stroke();
+      g.beginPath(); g.moveTo(w / 2, h * .66); g.bezierCurveTo(-w * .25, h * .6, w * .02, h * .08, w / 2, 4); g.bezierCurveTo(w * .98, h * .08, w * 1.25, h * .6, w / 2, h * .66);
+      const gr = g.createLinearGradient(0, h * .66, 0, 0); gr.addColorStop(0, '#62c444'); gr.addColorStop(1, '#3f9e34'); g.fillStyle = gr; g.fill();
+      g.strokeStyle = 'rgba(190,240,140,.75)'; g.lineWidth = 3; g.beginPath(); g.moveTo(w / 2, h * .66); g.lineTo(w / 2, 10); g.stroke(); g.lineWidth = 1.5;
+      for (let y = h * .6; y > 24; y -= 16) for (const s of [-1, 1]) { g.beginPath(); g.moveTo(w / 2, y); g.quadraticCurveTo(w / 2 + s * w * .2, y - 10, w / 2 + s * w * .4, y - 26); g.stroke(); }
+    });
+    const tropicM = detail(new T.MeshStandardMaterial({ map: leafTex, normalMap: normTex(leafTex.image, 2), alphaTest: .45, alphaToCoverage: true, side: T.DoubleSide, roughness: .35 }), 'leaf');
+    const tropicG = (() => {   // 8 feuilles : une bande courbée qui monte (la tige) puis s'ouvre et retombe (le limbe)
+      const P = [], U = [], I = [], R = 8;
+      for (let f = 0; f < 8; f++) {
+        const a = f / 8 * 6.283 + rnd(-.25, .25), Lh = rnd(1.3, 1.9), Lv = rnd(1.1, 1.7), dx = Math.cos(a), dz = Math.sin(a), b = P.length / 3;
+        for (let r = 0; r <= R; r++) {
+          const t = r / R, hd = Lh * Math.pow(t, 1.6), y = Lv * Math.sin(t * 2.2) / Math.sin(2.2 * .71), w = .55;
+          for (const s of [-1, 0, 1]) { P.push(dx * hd - dz * s * w, y + Math.abs(s) * w * .25 * t, dz * hd + dx * s * w); U.push((s + 1) / 2, t); }
+          if (r < R) { const k = b + r * 3; I.push(k, k + 3, k + 1, k + 1, k + 3, k + 4, k + 1, k + 4, k + 2, k + 2, k + 4, k + 5); }
+        }
+      }
+      const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new T.Float32BufferAttribute(U, 2)); g.setIndex(I); g.computeVertexNormals();
+      return g;
+    })();
+    const tint = c => Math.random() < .2 ? c.setRGB(1, .62, .55) : c.setHSL(rnd(.22, .36), rnd(.2, .6), rnd(.75, .95));   // un sur cinq rougeâtre
+    flora = { tropicG, tropicM, tint };
+    const tp = palms.map(([x, , z, s, ry]) => { const a = ry + rnd(1.2, 5), r = rnd(1.4, 2.6), px = x + Math.cos(a) * r, pz = z - Math.sin(a) * r; return [px, ground(px, pz), pz, s]; }).filter(p => p[1] > .6);
+    const tm = new T.InstancedMesh(tropicG, tropicM, tp.length);
+    tp.forEach(([x, y, z, s], i) => { o.position.set(x, y - .1, z); o.rotation.set(0, rnd(0, 6), 0); o.scale.setScalar(s * rnd(1, 1.5)); o.updateMatrix(); tm.setMatrixAt(i, o.matrix); tm.setColorAt(i, tint(cc)); });
+    tm.frustumCulled = false; scene.add(tm);
 
     // nuages en coton
     const cloudTex = canvasTex(256, 160, (g, w, h) => {
@@ -598,7 +955,7 @@ void main(){ vec3 n = normalize(N), v = normalize(V); if (!gl_FrontFacing) n = -
   pcBtn.onclick = () => { if (house) pov ? leave() : enter(); };
 
   // trajets guidés (sortie de l'aquarium, porte) : une courbe douce, le regard glisse d'une cible à l'autre
-  const tmp = new T.Vector3(), prev = new T.Vector3();
+  const tmp = new T.Vector3(), tmp2 = new T.Vector3(), prev = new T.Vector3();
   const lookAtPt = (p, k) => { const d = tmp.copy(p).sub(pos).normalize(); yaw += angDiff(Math.atan2(-d.x, -d.z), yaw) * k; pitch += (Math.asin(d.y) - pitch) * k; };
   const go = (pts, look, dur) => { flight = { curve: new T.CatmullRomCurve3(pts), t: 0, dur, a: pos.clone().addScaledVector(dir, 12), b: look }; };
   // le corps quand on marche (salon, boules du lac) : saut, accroupi, course, balancement des pas ; seule la caméra bouge, pos reste
@@ -609,8 +966,8 @@ void main(){ vec3 n = normalize(N), v = normalize(V); if (!gl_FrontFacing) n = -
     if (flight) {
       flight.t = Math.min(1, flight.t + dt / flight.dur);
       const e = flight.t < .5 ? 4 * flight.t ** 3 : 1 - (-2 * flight.t + 2) ** 3 / 2;
-      pos.copy(flight.curve.getPoint(e));
-      lookAtPt(new T.Vector3().copy(flight.a).lerp(flight.b, e), .1);
+      pos.copy(flight.curve.getPointAt(e));   // à vitesse régulière le long de la courbe (getPoint accélère d'un segment à l'autre)
+      lookAtPt(tmp2.copy(flight.a).lerp(flight.b, e), 1 - Math.exp(-dt * 6.3));   // lissage du regard en temps, pas en images
       if (flight.t >= 1) flight = null;
     } else if (pov) { pos.lerp(povAt(pv, aim), Math.min(1, dt * 8)); lookAtPt(aim, .3); }
     else {
@@ -673,24 +1030,41 @@ void main(){ vec3 n = normalize(N), v = normalize(V); if (!gl_FrontFacing) n = -
     if (!pov && walking !== hintWalk) { hintWalk = walking; hint.innerHTML = walking ? WALK : FLY; }
     for (const f of ups) f(dt);
     TU.value = t; house.update(dt, t); city.update(dt, t);
-    mirror(); house.reflect(cam, [water, city.town]); house.through(cam, [city.town]);
+    grassFollow(); mirror(); house.reflect(cam, [water, city.town]); house.through(cam, [city.town]);
     draw(); hookShadow();
     if (pov) syncPC();
     if (isIn || tank) flare.style.opacity = 0; else lens();
     requestAnimationFrame(loop);
   }
-  function prepare() {
-    if (built) return; built = true;
+  // les shaders se compilent quelques-uns par image (sous Windows un seul peut coûter 100 ms) et les gros calculs sont coupés
+  // d'une image : l'intro continue de s'animer pendant que la maison se construit
+  const frame = () => new Promise(r => requestAnimationFrame(r));
+  async function compileBg() {
+    const first = new Map();   // un objet par variante de programme : matériau, sorte d'objet, attributs de la géométrie
+    scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { const k = `${m.id}|${o.type}|${!!o.isInstancedMesh}|${Object.keys(o.geometry ? o.geometry.attributes : {})}`; if (!first.has(k)) first.set(k, o); }); });
+    let t0 = performance.now();
+    for (const o of new Set(first.values())) {
+      // shortcut: compile() de three r149 compile tout ce que donne scene.traverse ; on lui fait parcourir un seul objet
+      scene.traverse = f => f(o); try { renderer.compile(scene, cam); } finally { delete scene.traverse; }
+      if (performance.now() - t0 > 12) { await frame(); t0 = performance.now(); }
+    }
+  }
+  let ready = null;
+  function prepare() { return ready || (ready = prep()); }
+  async function prep() {
     try {
-      build();
-      pos.copy(house.spots.tank[0]); lookAtPt(house.spots.tankLook, 1); step(0);
-      mirror(true); house.reflect(cam, [water, city.town]); house.through(cam, [city.town]);   // prépare aussi les rendus du reflet et de la vue depuis l'eau
-      renderer.compile(scene, cam); draw();
+      await build(); await compileBg();
+      // les shaders et les textures de tout le vol d'entrée (arrivée dans le salon, puis départ dans le bac) sont préparés ici,
+      // pendant l'intro : sinon le passage de la vitre et l'arrivée dans le salon saccadent ; reflets et vue depuis l'eau aussi
+      const s = house.spots, warm = (p, look) => { pos.copy(p); lookAtPt(look, 1); step(0); mirror(true); house.reflect(cam, [water, city.town]); house.through(cam, [city.town]); renderer.compile(scene, cam); draw(); };
+      warm(s.tank[3], s.roomLook); warm(s.tank[0], s.tankLook);
+      const up = t => { if (t && t.isTexture) renderer.initTexture(t); };   // envoi au GPU de toutes les textures, vues ou non
+      scene.traverse(o => [].concat(o.material || []).forEach(m => { Object.values(m).forEach(up); if (m.uniforms) Object.values(m.uniforms).forEach(u => up(u.value)); }));
     } catch (e) { console.error('3D indisponible', e); renderer = null; }
   }
   // on démarre dans l'aquarium (la suite de l'intro), puis on traverse la vitre jusque dans le salon
-  function reveal(still) {
-    prepare();
+  async function reveal(still) {
+    await prepare();
     if (!renderer || live) return;
     live = true;
     const s = house.spots;
