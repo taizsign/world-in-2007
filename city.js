@@ -3,7 +3,7 @@
 // tige, une boule qui flotte. Blanc laqué, verre bleu en treillis, filets aqua, et de l'eau partout : canal, douves, bassins
 // sur les toits, cascades, jets.
 window.City = K => {
-  const { T, scene, ground, glassMat, rnd, hits, kit, visit, where, CAU, SH, SHD, GRASS, DOMES, HX, HY, HZ } = K;
+  const { T, scene, ground, glassMat, bubbleMat, rnd, hits, kit, visit, where, CAU, SH, SHD, GRASS, DOMES, LANDMARKS, HX, HY, HZ, detail } = K;
   const U = { value: 0 }, ups = [], solids = [], shells = [], rooms = [], trees = [], bushes = [], lamps = [], pathPts = [], pads = [], rects = [], rings = [], jets = [];
   const town = new T.Group(), lake = new T.Group(); scene.add(town, lake);
   let G = town;   // groupe en cours de construction
@@ -20,7 +20,8 @@ window.City = K => {
     s.vertexShader = 'varying vec3 vGW;\n' + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvGW = (modelMatrix*vec4(transformed, 1.)).xyz;');
     s.fragmentShader = 'varying vec3 vGW;\n' + GRASS + s.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = grass(diffuseColor.rgb, vGW.xz, distance(vGW, cameraPosition));');
   };
-  const pathM = new T.MeshStandardMaterial({ vertexColors: true, roughness: .35 });
+  detail(lawnM, 'grass');
+  const pathM = detail(new T.MeshStandardMaterial({ vertexColors: true, roughness: .35 }), 'tile');
   const pane = new T.MeshStandardMaterial({ color: 0xd9fbff, transparent: true, opacity: .14, roughness: .03, metalness: .2, side: T.DoubleSide, depthWrite: false });
 
   // bruit doux, ciel reflété (mêmes teintes et même soleil que world.js) et reflets d'eau mouvants
@@ -515,6 +516,135 @@ void main(){ float d = length(gl_PointCoord - .5); if (d > .5) discard;
     for (let k = 0; k < R / 2.5; k++) { const a = rnd(0, 2 * PI), r = rnd(2, R * .62), tx = x + Math.cos(a) * r, tz = z + Math.sin(a) * r; trees.push([tx, ground(tx, tz), tz, rnd(1.1, 1.7)]); }
     shells.push({ c, R });
   });
+  // ===== monuments : très grands et exotiques, autour du lac, visibles de la terrasse et de partout ; ils ne comptent pas pour
+  // l'altitude des vols au-dessus de la ville (far) =====
+  const [LW, LT, LP, LD] = LANDMARKS, far = () => { solids[solids.length - 1].far = true; };
+  const rockM = detail(new T.MeshStandardMaterial({ vertexColors: true, roughness: .9 }), 'bark');
+  // une façade de révolution (P : [rayon, hauteur] de bas en haut, N pièces au tour) pour les tours courbes
+  const latheFac = (P, N, y0, st = 1) => {
+    const pos = [], nor = [], fb = [], idx = [], M = 64;
+    P.forEach(([r, y], j) => {
+      const [r0, h0] = P[Math.max(j - 1, 0)], [r1, h1] = P[Math.min(j + 1, P.length - 1)], nr = h1 - h0, ny = r0 - r1, l = Math.hypot(nr, ny) || 1;
+      for (let i = 0; i <= M; i++) {
+        const a = i / M * 2 * PI, c = Math.cos(a), s = Math.sin(a), k = j * (M + 1) + i;
+        pos.push(r * c, y, r * s); nor.push(c * nr / l, ny / l, s * nr / l); fb.push(a * r, y0, 2 * PI * r / N, st);
+        if (j && i) idx.push(k - M - 2, k - 1, k, k - M - 2, k, k - M - 1);
+      }
+    });
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new T.Float32BufferAttribute(nor, 3)); g.setAttribute('fb', new T.Float32BufferAttribute(fb, 4));
+    g.setIndex(idx); return g;
+  };
+  const mist = (x, y, z, n = 6) => { for (let k = 0; k < n; k++) { const a = k / n * 2 * PI; jet(x, y, z, Math.cos(a) * rnd(1, 2.2), rnd(2.5, 4.5), Math.sin(a) * rnd(1, 2.2), y - .2, 30); } };
+
+  // 1. une île qui flotte au-dessus du lac : cône de roche, pelouse, une maison à coupole, un étang dont l'eau tombe en deux
+  // cascades de 37 m jusqu'au lac (du côté de la terrasse)
+  {
+    const x = -58, z = -42, y = 38, R = 17;
+    const rock = new T.LatheGeometry([[R - .2, 0], [R + .7, -1.3], [R - .4, -3.2], [R * .8, -6], [R * .62, -10], [R * .44, -15], [R * .25, -20], [R * .1, -25], [0, -27.5]].map(([a, b]) => new T.Vector2(a, b)), 48);
+    const rp = rock.attributes.position, rc = [];
+    for (let i = 0; i < rp.count; i++) {
+      const px = rp.getX(i), py = rp.getY(i), pz = rp.getZ(i), a = Math.atan2(pz, px), k = 1 + .2 * Math.sin(a * 7 + py * .45) * Math.cos(a * 3 - py * .3) * Math.min(1, -py / 2), e = Math.min(1, -py / 5);
+      rp.setXYZ(i, px * k, py, pz * k); rc.push(.6 + .2 * e, .46 + .27 * e, .3 + .36 * e);   // terre brune sous l'herbe, pierre claire dessous
+    }
+    rock.setAttribute('color', new T.Float32BufferAttribute(rc, 3)); rock.computeVertexNormals();
+    put(rockM, rock, x, y, z); put(lawnM, disc(R + .2, 64), x, y + .03, z);
+    const t = tower(x - 4, z - 4, 5.5, 5.5, 5.5, 1, { st: 0, y: y + .05, y0: y }), c = new T.Vector3(x - 4, t, z - 4);
+    mesh(new T.SphereGeometry(5.1, 48, 20, 0, PI * 2, 0, PI / 2), lattice(c, 5.1, { mode: 3, tint: GREEN }), c.x, c.y, c.z); put(white, torus(5.1, .35, 64), c.x, c.y + .12, c.z);
+    put(waterM, disc(4.2, 40), x + 6, y + .12, z + 7); put(white, torus(4.35, .28, 56), x + 6, y + .2, z + 7);
+    for (let k = 0; k < 9; k++) { const a = rnd(0, 2 * PI), r = rnd(9, R - 2.5), tx = x + Math.cos(a) * r, tz = z + Math.sin(a) * r; if (Math.hypot(tx - x - 6, tz - z - 7) > 6) trees.push([tx, y, tz, rnd(.8, 1.2)]); }
+    for (let a = 0; a < 2 * PI; a += .42) bushes.push([x + Math.cos(a) * (R - 1.2), y, z + Math.sin(a) * (R - 1.2), rnd(.6, 1)]);
+    [[.05, .32], [.55, .22]].forEach(([th0, th]) => {   // θ du cylindre : x = r sin θ, z = r cos θ
+      put(fallM, fallG(R + .9, R + 2.2, y - .1, th0, th), x, y / 2, z);
+      const a = th0 + th / 2, fx = x + Math.sin(a) * (R + 2.2), fz = z + Math.cos(a) * (R + 2.2);
+      mist(fx, .2, fz, 8); if (rings.length < 16) rings.push(new T.Vector3(fx, fz, 3));
+    });
+    solids.push({ x, z, w: R, d: R, r: R, y0: y - 27, top: y + .5 }); far();
+  }
+
+  // 2. une grande roue de 64 m tournée vers la terrasse : jante double, rayons, nacelles de verre, pieds en A
+  {
+    const [x, z] = LW, gy = ground(x, z), R = 30, hy = gy + R + 5, ry = Math.atan2(-x, 130 - z);
+    const fr = new T.Group(); fr.position.set(x, hy, z); fr.rotation.y = ry; G.add(fr);
+    const spin = dyn(new T.Group()); fr.add(spin);
+    const spokes = [];
+    for (let k = 0; k < 24; k++) spokes.push(new T.CylinderGeometry(.1, .1, R, 5).translate(0, R / 2, 0).rotateZ(k / 24 * 2 * PI).translate(0, 0, (k % 2 ? 1 : -1) * 1.1));
+    [-1.3, 1.3].forEach(s => spokes.push(new T.TorusGeometry(R, .45, 10, 120).translate(0, 0, s)));
+    spokes.push(new T.CylinderGeometry(2.2, 2.2, 4, 32).rotateX(PI / 2));
+    spin.add(new T.Mesh(kit.merge(spokes, ['position', 'normal']), white), new T.Mesh(new T.TorusGeometry(R - 1.6, .16, 6, 120), aqua));
+    const cab = new T.SphereGeometry(2.3, 24, 16), cabM = glassMat(0xbfefff, .12), belt = new T.TorusGeometry(2.32, .12, 6, 32).rotateX(PI / 2);
+    for (let k = 0; k < 18; k++) { const a = k / 18 * 2 * PI, m = new T.Mesh(cab, cabM); m.position.set(Math.cos(a) * (R + 1.4), Math.sin(a) * (R + 1.4), 0); m.add(new T.Mesh(belt, white)); spin.add(m); }
+    ups.push(dt => { spin.rotation.z += dt * .035; spin.children.forEach(m => { if (m.geometry === cab) m.rotation.z = -spin.rotation.z; }); });
+    // les pieds : quatre jambes du sol au moyeu, de part et d'autre
+    const leg = (bx, bz, s) => { const b = new T.Vector3(bx, gy - .5, bz), h = new T.Vector3(x, hy, z).addScaledVector(new T.Vector3(Math.sin(ry), 0, Math.cos(ry)), s * 2.6), n = h.clone().sub(b), L = n.length();
+      putQ(white, new T.CylinderGeometry(.55, .95, L, 16).translate(0, L / 2, 0), b.x, b.y, b.z, n.normalize()); };
+    [-1, 1].forEach(s => [-1, 1].forEach(u => { const ax = Math.cos(ry) * u * 16 + Math.sin(ry) * s * 7, az = -Math.sin(ry) * u * 16 + Math.cos(ry) * s * 7; leg(x + ax, z + az, s); }));
+    put(white, new T.CylinderGeometry(.9, .9, 7, 24).rotateX(PI / 2), x, hy, z, ry);
+    put(white, slabG(22, 9, 4, 1.2), x, gy - .7, z, ry); put(aqua, slabG(22.1, 9.1, 4.1, .06), x, gy + .45, z, ry);
+    solids.push({ x, z, w: 13, d: 13, r: 13, y0: gy - 2, top: hy + R + 3.5, noLand: true }); far();
+  }
+
+  // 3. une tour-forêt vrillée de 130 m (plus l'aiguille) : verre bleu, chaque étage tourné un peu plus, des arbres sur des balcons
+  // qui tournent avec elle
+  {
+    const [x, z] = LT, nf = 36, tw = .045, sh = u => 1.08 - .32 * u + .14 * Math.sin(u * PI), y = Math.max(TY, ground(x, z));
+    const top = tower(x, z, 9, 9, 3.5, nf, { tw, sh, moat: true }); far();
+    for (let f = 2; f < nf; f++) {
+      const s = sh((f + .5) / nf), a = tw * f, d = 7.97 * s + 1.1, fy = y + f * FH;   // juste au-delà de l'angle arrondi
+      [f % 2 ? [1, 1] : [-1, 1], f % 2 ? [-1, -1] : [1, -1]].forEach(([u, v]) => {
+        const lx = u * d, lz = v * d, px = x + lx * Math.cos(a) + lz * Math.sin(a), pz = z - lx * Math.sin(a) + lz * Math.cos(a);
+        put(white, new T.CylinderGeometry(2, 1.6, .6, 24), px, fy - .1, pz); put(lawnM, disc(1.85, 24), px, fy + .21, pz);
+        trees.push([px, fy + .25, pz, rnd(.42, .55)]);
+      });
+    }
+    put(white, new T.CylinderGeometry(.15, 1.1, 26, 16).translate(0, 13, 0), x, top, z);
+    [4, 9, 14].forEach((h, i) => put(aqua, torus(2.4 - i * .6, .12, 40), x, top + h, z));
+    mesh(new T.SphereGeometry(.9, 20, 12), orbM, x, top + 26.6, z);
+  }
+
+  // 4. une piscine dans le ciel : un plateau rond posé sur trois tours vrillées, un bassin, un jardin au milieu, et une cascade de
+  // 70 m qui tombe du bord vers le lac dans un bassin en anneau au pied
+  {
+    const [cx, cz] = LP, nf = 19, a0 = rnd(0, 2), sites = [0, 1, 2].map(k => [cx + Math.cos(a0 + k * 2.094) * 13, cz + Math.sin(a0 + k * 2.094) * 13]);
+    let gmax = -1e9, gmin = 1e9;
+    for (let a = 0; a < 2 * PI; a += .3) for (const r of [0, 10, 20, 31]) { const h = ground(cx + Math.cos(a) * r, cz + Math.sin(a) * r); gmax = Math.max(gmax, h); gmin = Math.min(gmin, h); }
+    const y = gmax + .3;
+    let deck = 0;
+    sites.forEach(([sx, sz]) => { deck = tower(sx, sz, 6, 5, 2.8, nf, { tw: .03, sh: u => .85 + .35 * u * u, roof: 'none', y, y0: gmin - 1 }); far(); });
+    put(white, new T.CylinderGeometry(27, 23, 2.6, 96).translate(0, -1.3, 0), cx, deck + .6, cz);
+    put(aqua, new T.CylinderGeometry(27.06, 27.06, .1, 96), cx, deck + .55, cz);
+    put(waterM, ring(7, 26.2, 96), cx, deck + .75, cz); put(white, torus(26.5, .3, 120), cx, deck + .8, cz);
+    put(pane, new T.CylinderGeometry(26.9, 26.9, 1.2, 96, 1, true), cx, deck + 1.4, cz);
+    put(white, new T.CylinderGeometry(7, 7.2, 1.4, 48), cx, deck + .7, cz); put(lawnM, disc(6.8, 48), cx, deck + 1.42, cz);
+    [0, 2.1, 4.2].forEach(a => trees.push([cx + Math.cos(a) * 3.6, deck + 1.42, cz + Math.sin(a) * 3.6, rnd(.8, 1)]));
+    // la cascade, du côté du lac
+    const az = Math.atan2(-cz, -cx), th0 = PI / 2 - az - .5, H = deck + .75 - y;
+    put(fallM, fallG(27.2, 27.4, H, th0, 1), cx, y + H / 2, cz);
+    put(white, disc(31.4, 96), cx, y + .02, cz); put(waterM, ring(19.5, 31, 96), cx, y + .1, cz); [19.5, 31].forEach(R => put(white, torus(R, .3, 120), cx, y + .18, cz));
+    put(white, new T.CylinderGeometry(31.4, 31.4, y - gmin + 1, 96, 1, true).translate(0, -(y - gmin + 1) / 2, 0), cx, y + .1, cz);
+    for (let k = 0; k < 4; k++) { const a = PI / 2 - th0 - k * .25 - .12; mist(cx + Math.cos(a) * 27.4, y + .2, cz + Math.sin(a) * 27.4, 5); }
+    solids.push({ x: cx, z: cz, w: 27.2, d: 27.2, r: 27.2, y0: deck - 2.2, top: deck + .5 }); far();
+  }
+
+  // 5. une tour en goutte d'eau de 96 m : verre bleu sur toute la courbe, deux nervures blanches en spirale, une aiguille, un
+  // bassin rond avec des jets qui l'arrosent
+  {
+    const [x, z] = LD, H = 96, R = 17, y = Math.max(TY, ground(x, z)), P = [];
+    for (let i = 0; i <= 40; i++) { const s = .02 + .95 * Math.pow(i / 40, 1.15); P.push([Math.max(.35, R / .325 * Math.sqrt(s) * Math.pow(1 - s, 1.5)), s * H]); }
+    put(facM, latheFac(P, 22, y), x, y, z);
+    put(white, slabG(P[0][0] + 1.2, P[0][0] + 1.2, P[0][0] + 1.2, 1.4), x, y - 1.2, z);
+    [0, PI].forEach(o0 => {
+      const pts = P.map(([r, h], i) => { const a = o0 + i / P.length * 3 * PI; return new T.Vector3(x + Math.cos(a) * (r + .35), y + h, z + Math.sin(a) * (r + .35)); });
+      put(white, new T.TubeGeometry(new T.CatmullRomCurve3(pts), 160, .38, 8, false));
+    });
+    const tip = y + P[P.length - 1][1];
+    put(white, new T.CylinderGeometry(.08, .5, 16, 12).translate(0, 8, 0), x, tip - .5, z); mesh(new T.SphereGeometry(.7, 20, 12), orbM, x, tip + 15.8, z);
+    const r0 = P[0][0] + 1.4;
+    put(waterM, ring(r0, r0 + 9, 80), x, y + .08, z); [r0, r0 + 9].forEach(Rr => put(white, torus(Rr, .25, 96), x, y + .15, z));
+    for (let k = 0; k < 16; k++) { const a = k / 16 * 2 * PI; jet(x + Math.cos(a) * (r0 + 8.6), y + .3, z + Math.sin(a) * (r0 + 8.6), -Math.cos(a) * 3.2, 7.5, -Math.sin(a) * 3.2, y + .1, 40); }
+    solids.push({ x, z, w: R + 1, d: R + 1, r: R + 1, y0: y - 3, top: y + H, noLand: true }); far();
+  }
+
   // passerelles de verre entre les tours
   skyBridge([-19.6, 152], [-49.5, 158.5], TY + 8 * FH + .12);
   skyBridge([64.5, 143.6], [57, 161.6], TY + 5 * FH + .12);
@@ -621,7 +751,7 @@ void main(){ float d = length(gl_PointCoord - .5); if (d > .5) discard;
   put(white, torus(4.3, .2, 72), BC.x, FY + 17, BC.z); put(aqua, torus(3.95, .12, 72), BC.x, FY + 16.92, BC.z);
   {
     const N = 7, og = new T.SphereGeometry(1, 24, 16); og.setAttribute('seed', new T.InstancedBufferAttribute(new Float32Array(N).map(Math.random), 1));
-    const orbs = new T.InstancedMesh(og, glassMat(0xd8fbff, .04), N), q = [...Array(N)].map((_, i) => [rnd(0, 6.3), rnd(4.5, 9), rnd(6, 14), rnd(.4, 1), rnd(0, 6)]);
+    const orbs = new T.InstancedMesh(og, bubbleMat(), N), q = [...Array(N)].map((_, i) => [rnd(0, 6.3), rnd(4.5, 9), rnd(6, 14), rnd(.4, 1), rnd(0, 6)]);
     orbs.frustumCulled = false; orbs.instanceMatrix.setUsage(T.DynamicDrawUsage); lake.add(orbs);
     ups.push((dt, t) => { q.forEach(([a, r, h, s, ph], i) => { o.position.set(BC.x + Math.cos(a + t * .05) * r, FY + h + Math.sin(t * .6 + ph) * .6, BC.z + Math.sin(a + t * .05) * r); o.rotation.set(0, 0, 0); o.scale.setScalar(s); o.updateMatrix(); orbs.setMatrixAt(i, o.matrix); }); orbs.instanceMatrix.needsUpdate = true; });
   }
@@ -699,16 +829,19 @@ void main(){ float d = length(gl_PointCoord - .5); if (d > .5) discard;
   // ===== instances : arbres, buissons, réverbères =====
   G = town;
   const inst = (geo, mat, list, f) => { const m = new T.InstancedMesh(geo, mat, list.length), c = new T.Color(); list.forEach((a, i) => { o.rotation.set(0, 0, 0); o.scale.setScalar(1); f(a, i, m, c); o.updateMatrix(); m.setMatrixAt(i, o.matrix); }); m.frustumCulled = false; G.add(m); return m; };
-  const bark = new T.MeshStandardMaterial({ color: 0x8a5a2b, roughness: .9 }), crownM = new T.MeshStandardMaterial({ color: 0xffffff, roughness: .32 }), bushM = new T.MeshStandardMaterial({ color: 0xffffff, roughness: .4 });
-  inst(new T.CylinderGeometry(.22, .35, 3, 6).translate(0, 1.5, 0), bark, trees, ([x, y, z, s]) => { o.position.set(x, y - .2, z); o.scale.setScalar(s); });
-  inst(new T.IcosahedronGeometry(2.2, 2), crownM, trees, ([x, y, z, s], i, m, c) => { o.position.set(x, y - .2 + 3.6 * s, z); o.scale.set(s, s * rnd(1, 1.3), s); m.setColorAt(i, c.setHSL(rnd(.24, .33), rnd(.6, .85), rnd(.38, .5))); });
+  const bark = detail(new T.MeshStandardMaterial({ color: 0x8a5a2b, roughness: .9 }), 'bark'), crownM = detail(new T.MeshStandardMaterial({ color: 0xffffff, roughness: .32 }), 'leaf'), bushM = detail(new T.MeshStandardMaterial({ color: 0xffffff, roughness: .4 }), 'leaf');
+  inst(K.trunkG(), bark, trees, ([x, y, z, s]) => { o.position.set(x, y - .2, z); o.scale.setScalar(s); });
+  inst(K.crownG(2), crownM, trees, ([x, y, z, s], i, m, c) => { o.position.set(x, y - .2 + 3.6 * s, z); o.scale.set(s, s * rnd(1, 1.3), s); o.rotation.y = rnd(0, 6); m.setColorAt(i, c.setHSL(rnd(.24, .33), rnd(.6, .85), rnd(.38, .5))); });
   const bushG = new T.IcosahedronGeometry(1, 2), bq = bushG.attributes.position;   // boules bosselées, normales de la sphère gardées : rondes et douces
   for (let i = 0; i < bq.count; i++) { const x = bq.getX(i), y = bq.getY(i), z = bq.getZ(i), k = 1 + .14 * Math.sin(x * 5.1 + y * 3.7) * Math.cos(z * 4.3 - y * 2.9); bq.setXYZ(i, x * k, y * k * .8, z * k); }
   inst(bushG, bushM, bushes, ([x, y, z, s], i, m, c) => { o.position.set(x, y, z); o.scale.setScalar(s); o.rotation.y = rnd(0, 6); m.setColorAt(i, c.setHSL(rnd(.25, .34), rnd(.6, .8), rnd(.36, .48))); });
+  // une plante tropicale à côté d'un buisson sur trois, s'il est posé sur le sol (pas sur un pont ni une terrasse)
+  const tro = bushes.filter(([x, y, z], i) => i % 3 === 0 && Math.abs(ground(x, z) - y) < .4);
+  inst(K.flora.tropicG, K.flora.tropicM, tro, ([x, y, z, s], i, m, c) => { o.position.set(x + rnd(-.7, .7), y - .1, z + rnd(-.7, .7)); o.scale.setScalar(s * rnd(.9, 1.4)); o.rotation.y = rnd(0, 6); m.setColorAt(i, K.flora.tint(c)); });
   inst(new T.CylinderGeometry(.07, .1, 4.2, 8).translate(0, 2.1, 0), white, lamps, ([x, y, z]) => o.position.set(x, y, z));
   inst(new T.SphereGeometry(.38, 16, 10), aqua, lamps, ([x, y, z]) => o.position.set(x, y + 4.4, z));
 
-  const NAMES = new Map([[facM, ['position', 'normal', 'fb']], [pathM, ['position', 'normal', 'color']], [fallM, ['position', 'normal', 'uv', 'fb']], [slideW, ['position', 'normal', 'uv']]]);
+  const NAMES = new Map([[rockM, ['position', 'normal', 'color']], [facM, ['position', 'normal', 'fb']], [pathM, ['position', 'normal', 'color']], [fallM, ['position', 'normal', 'uv', 'fb']], [slideW, ['position', 'normal', 'uv']]]);
   parts.forEach((pm, grp) => pm.forEach((gs, mat) => grp.add(new T.Mesh(kit.merge(gs, NAMES.get(mat) || ['position', 'normal']), mat))));
   // les jets : un nuage de gouttes par groupe ; durée de vie de chaque goutte jusqu'à son altitude d'arrivée
   const jg = new Map();
@@ -758,7 +891,7 @@ void main(){ float d = length(gl_PointCoord - .5); if (d > .5) discard;
   console.assert(rooms.length === 2 && rooms.every(r => roomAt(r.inn) === r && !roomAt(r.out) && inDoor(r, r.out) && floor(r.out.x, r.out.z) === DK + 1.7), 'boules visitables : dedans, dehors, porte, sol');
 
   return {
-    town, lake, collide, floor, rings, top: Math.max(...solids.map(s => s.top)) + 4,
+    town, lake, collide, floor, rings, top: Math.max(...solids.filter(s => !s.far).map(s => s.top)) + 4,
     inside: p => !!roomAt(p),
     exit: p => { const rm = roomAt(p); return rm ? [rm.inn.clone(), rm.out.clone()] : []; },
     update(dt, t) { U.value = t; ups.forEach(f => f(dt, t)); },
