@@ -138,9 +138,9 @@ vec3 bumpN(vec3 n, float h, float k){ return n; }
   const dbs = new T.Vector2();
   function size() {
     if (!renderer) return;
-    // en qualité complète la scène est lissée (MSAA) : la densité de pixels plafonne vers 3,7 millions de pixels
+    // en qualité complète la scène est lissée (MSAA) : la densité de pixels plafonne vers 2,8 millions de pixels
     const dpr = devicePixelRatio || 1;
-    renderer.setPixelRatio(Q > 1 ? Math.min(dpr, Math.max(1, Math.min(1.75, Math.sqrt(3.7e6 / (innerWidth * innerHeight))))) : Math.min(dpr, 1.25));
+    renderer.setPixelRatio(Q > 1 ? Math.min(dpr, Math.max(1, Math.min(1.5, Math.sqrt(2.8e6 / (innerWidth * innerHeight))))) : Math.min(dpr, 1.25));
     renderer.setSize(innerWidth, innerHeight, false);
     cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix();
     if (post) { renderer.getDrawingBufferSize(dbs); post.resize(dbs.x, dbs.y); }
@@ -175,26 +175,7 @@ vec3 bumpN(vec3 n, float h, float k){ return n; }
     c.position.copy(sunL.position); c.lookAt(tg); c.updateMatrixWorld(); inv.copy(c.matrixWorld).invert();
     for (const x of [-112, 112]) for (const y of [-8, 72]) for (const z of [-72, 216]) b.expandByPoint(v.set(x, y, z).applyMatrix4(inv));
     Object.assign(c, { left: b.min.x, right: b.max.x, bottom: b.min.y, top: b.max.y, near: -b.max.z - 5, far: -b.min.z + 5 }); c.updateProjectionMatrix();
-    s.mapSize.setScalar(Q > 1 ? 4096 : 2048); s.bias = -.0003; s.normalBias = .1; sunL.castShadow = true;
-    // ombres réalistes (PCSS) : on cherche à quelle distance se trouve ce qui fait l'ombre, et la pénombre s'élargit avec elle,
-    // nette au pied d'un arbre, floue au bout de l'ombre d'une tour ; soleil grossi deux fois pour la douceur
-    const W = c.right - c.left, H = c.top - c.bottom, D = c.far - c.near, v2 = (x, y) => `vec2(${x.toFixed(6)}, ${y.toFixed(6)})`;
-    const SC = T.ShaderChunk, head = 'float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowBias, float shadowRadius, vec4 shadowCoord ) {', soft = '#elif defined( SHADOWMAP_TYPE_PCF_SOFT )';
-    console.assert(SC.shadowmap_pars_fragment.split(head).length === 2 && SC.shadowmap_pars_fragment.split(soft).length === 2, 'ombres : morceau de three.js inattendu');
-    SC.shadowmap_pars_fragment = SC.shadowmap_pars_fragment.replace(head, `#if defined( SHADOWMAP_TYPE_PCF_SOFT )
-float pcss( sampler2D sm, vec4 sc ) {
-  float a = 6.2832*fract( 52.9829189*fract( dot( floor( sc.xy*16384. ), vec2( .06711056, .00583715 ) ) ) ), zb = 0., nb = 0., s = 0., cb = ${(3 * (W + H) / 2 / D).toFixed(5)};
-  mat2 R = mat2( cos( a ), sin( a ), -sin( a ), cos( a ) );
-  for ( int i = 0; i < 12; i ++ ) { float t = float( i )*2.39996; vec2 o = R*vec2( cos( t ), sin( t ) )*sqrt( ( float( i ) + .5 )/12. )*${v2(4 / W, 4 / H)};
-    float d = unpackRGBAToDepth( textureLod( sm, sc.xy + o, 0. ) ), b = step( d, sc.z - length( o )*cb - .0002 ); zb += d*b; nb += b; }
-  if ( nb < .5 ) return 1.;
-  vec2 w = clamp( ( sc.z - zb/nb )*${v2(D * .02 / W, D * .02 / H)}, vec2( ${(2 / 4096).toFixed(6)} ), ${v2(1.5 / W, 1.5 / H)} );
-  for ( int i = 0; i < 20; i ++ ) { float t = float( i )*2.39996; vec2 o = R*vec2( cos( t ), sin( t ) )*sqrt( ( float( i ) + .5 )/20. )*w;
-    s += step( sc.z - length( o )*cb, unpackRGBAToDepth( textureLod( sm, sc.xy + o, 0. ) ) ); }
-  return s/20.;
-}
-#endif
-` + head).replace(soft, soft + '\n\t\t\tshadow = pcss( shadowMap, shadowCoord );\n\t\t#elif 0');
+    s.mapSize.setScalar(2048); s.bias = -.0003; s.normalBias = .1; sunL.castShadow = true;
     SH.shX.value = s.matrix;
   }
   // projette une ombre ce qui est opaque et immobile ; la reçoit ce qui est éclairé dehors (pas l'intérieur du salon, qui a ses
@@ -222,79 +203,46 @@ float pcss( sampler2D sm, vec4 sc ) {
     pm.dispose(); crt.dispose(); return env;
   }
 
-  // --- le rendu « 2007 » : la scène rendue en haute dynamique et lissée (MSAA × 4), puis un halo doux autour de tout ce qui
+  // --- le rendu « 2007 » : la scène rendue en haute dynamique et lissée (MSAA × 2), puis un halo doux autour de tout ce qui
   // brille (une pyramide d'images de plus en plus petites, floutées puis recomposées), couleurs un peu adoucies, blancs qui
   // s'arrondissent au lieu de saturer, léger vignetage et grain de pellicule
   function makePost() {
     const type = renderer.extensions.has('EXT_color_buffer_float') ? T.HalfFloatType : T.UnsignedByteType;
     const rt = (o = {}) => new T.WebGLRenderTarget(2, 2, { type, depthBuffer: false, ...o });
-    const main = rt({ samples: 4, depthBuffer: true }), mips = [...Array(6)].map(() => rt()), aoRT = rt(), aoB = rt(), rays = rt();
-    main.depthTexture = new T.DepthTexture(2, 2);   // la profondeur lissée, lue par l'occlusion, la brume et le fondu des rayons
+    const main = rt({ samples: 2, depthBuffer: true }), mips = [...Array(6)].map(() => rt());
+    main.depthTexture = new T.DepthTexture(2, 2);   // la profondeur lissée, lue par la brume
     const qs = new T.Scene(), qc = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1), quad = new T.Mesh(new T.PlaneGeometry(2, 2)); quad.frustumCulled = false; qs.add(quad);
     const sh = (fs, u, x) => new T.ShaderMaterial({ vertexShader: 'varying vec2 vu; void main(){ vu = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: fs, uniforms: u, depthTest: false, depthWrite: false, ...x });
     const TAP = 'uniform sampler2D src; uniform vec2 px; varying vec2 vu; vec3 f(vec2 o){ return texture2D(src, vu + o*px).rgb; }\n';
-    // position dans le repère de la caméra, retrouvée depuis la profondeur ; bruit entrelacé (Jimenez) pour tourner les échantillons
+    // position dans le repère de la caméra, retrouvée depuis la profondeur
     const VP = `uniform sampler2D dep; uniform mat4 pInv; varying vec2 vu;
-vec3 vp(vec2 uv){ vec4 p = pInv*vec4(vec3(uv, textureLod(dep, uv, 0.).r)*2. - 1., 1.); return p.xyz/p.w; }
-float ign(vec2 f){ return fract(52.9829189*fract(dot(f, vec2(.06711056, .00583715)))); }\n`;
-    const pInv = { value: new T.Matrix4() }, dep = { value: main.depthTexture }, full = { value: new T.Vector2() }, asp = { value: 1 }, proj = { value: new T.Vector3() };
-    // occlusion ambiante : douze échantillons dans un disque d'environ un mètre autour de chaque point, à demi-résolution ;
-    // les coins, le pied des murs et le dessous des objets s'assombrissent comme sous un vrai ciel
-    const ao = sh(VP + `uniform vec2 px; uniform float asp; uniform vec3 proj;
-void main(){ float d = texture2D(dep, vu).r; if (d > .99999) { gl_FragColor = vec4(1.); return; }
- vec3 P = vp(vu), l = vp(vu - vec2(px.x, 0.)), r = vp(vu + vec2(px.x, 0.)), b = vp(vu - vec2(0., px.y)), t = vp(vu + vec2(0., px.y));
- vec3 N = normalize(cross(abs(r.z - P.z) < abs(P.z - l.z) ? r - P : P - l, abs(t.z - P.z) < abs(P.z - b.z) ? t - P : P - b));
- float rad = 1.1, R = min(rad*proj.x*.5/-P.z, .1), a0 = ign(gl_FragCoord.xy)*6.2832, o = 0.;
- for (int i = 0; i < 12; i++) { float a = a0 + float(i)*2.39996;
-  vec3 v = vp(vu + vec2(cos(a)/asp, sin(a))*sqrt((float(i) + .5)/12.)*R) - P; float vv = dot(v, v);
-  o += max(dot(v, N)*inversesqrt(vv + 1e-4) - .12, 0.)*clamp(1. - vv/(rad*rad*2.), 0., 1.); }
- gl_FragColor = vec4(vec3(mix(max(1. - o/12.*2.4, 0.), 1., smoothstep(60., 110., -P.z))), 1.); }`,
-      { dep, pInv, px: full, asp, proj });
-    // flou 4 × 4 qui efface le bruit sans baver d'un objet sur un autre plus loin
-    const blur = sh(`uniform sampler2D src, dep; uniform vec2 px; uniform vec3 proj; varying vec2 vu;
-float lz(vec2 uv){ return proj.z/(textureLod(dep, uv, 0.).r*2. - 1. + proj.y); }
-void main(){ float z0 = lz(vu), s = 0., w = 0.;
- for (int i = -2; i < 2; i++) for (int j = -2; j < 2; j++) { vec2 o = (vec2(i, j) + .5)*px; float k = max(1. - abs(lz(vu + o) - z0)/(.04*z0 + .05), 0.) + 1e-3; s += textureLod(src, vu + o, 0.).r*k; w += k; }
- gl_FragColor = vec4(vec3(s/w), 1.); }`, { src: { value: aoRT.texture }, dep, px: { value: new T.Vector2() }, proj });
-    // rayons de soleil : chaque pixel remonte vers le soleil et ramasse la lumière du disque et du ciel qui l'entoure ; ce qui
-    // passe devant (tours, feuillages, montants de la baie) découpe des faisceaux
-    const ray = sh(`uniform sampler2D src, dep; uniform vec2 sun; uniform float on, asp; varying vec2 vu;
-float ign(vec2 f){ return fract(52.9829189*fract(dot(f, vec2(.06711056, .00583715)))); }
-void main(){ vec2 d = (sun - vu)/48., p = vu + d*ign(gl_FragCoord.xy); float a = 0., w = 1.;
- for (int i = 0; i < 48; i++) { vec2 q = (p - sun)*vec2(asp, 1.); float in_ = step(0., p.x)*step(p.x, 1.)*step(0., p.y)*step(p.y, 1.);
-  a += max(dot(textureLod(src, p, 0.).rgb, vec3(.2126, .7152, .0722)) - .9, 0.)*step(.99999, textureLod(dep, p, 0.).r)*exp(-dot(q, q)*5.)*w*in_; w *= .965; p += d; }
- gl_FragColor = vec4(vec3(a/48.*on), 1.); }`, { src: { value: main.texture }, dep, sun: { value: new T.Vector2() }, on: { value: 0 }, asp });
+vec3 vp(vec2 uv){ vec4 p = pInv*vec4(vec3(uv, textureLod(dep, uv, 0.).r)*2. - 1., 1.); return p.xyz/p.w; }\n`;
+    const pInv = { value: new T.Matrix4() }, dep = { value: main.depthTexture };
     const down = sh(TAP + `uniform float th;
 void main(){ vec3 c = (f(vec2(0.))*4. + f(vec2(-1., -1.)) + f(vec2(1., -1.)) + f(vec2(-1., 1.)) + f(vec2(1., 1.)))/8.;
  if (th > 0.) c *= smoothstep(th, th + .9, dot(c, vec3(.2126, .7152, .0722)));   // seul ce qui dépasse le blanc brille
  gl_FragColor = vec4(min(c, vec3(12.)), 1.); }`, { src: { value: null }, px: { value: new T.Vector2() }, th: { value: 0 } });
     const up = sh(TAP + `void main(){ gl_FragColor = vec4((f(vec2(-2., 0.)) + f(vec2(2., 0.)) + f(vec2(0., -2.)) + f(vec2(0., 2.))
  + (f(vec2(-1., 1.)) + f(vec2(1., 1.)) + f(vec2(-1., -1.)) + f(vec2(1., -1.)))*2.)/12., 1.); }`, { src: { value: null }, px: { value: new T.Vector2() } }, { blending: T.AdditiveBlending });
-    // composition : occlusion, voile d'air bleuté qui s'éclaire en regardant vers le soleil, halo, rayons, puis le grain « 2007 »
-    const fin = sh(VP + `uniform sampler2D scene, bloom, occ, rays; uniform float t; uniform vec2 res; uniform vec3 sunV, fogC;
+    // composition : voile d'air bleuté qui s'éclaire en regardant vers le soleil, halo, puis le grain « 2007 »
+    const fin = sh(VP + `uniform sampler2D scene, bloom; uniform float t; uniform vec2 res; uniform vec3 sunV, fogC;
 float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233)))*43758.5453); }
 void main(){ vec3 c = texture2D(scene, vu).rgb, sc = vec3(1., .965, .88); float d = texture2D(dep, vu).r;
- c *= mix(1., texture2D(occ, vu).r, .9);
  if (d < .99999) { vec3 P = vp(vu); float L = length(P), m = pow(max(dot(P/L, sunV), 0.), 5.);
   c = mix(c, fogC + sc*m*.5, (1. - exp(-L/650.))*.25); }
- c += texture2D(bloom, vu).rgb*.1 + texture2D(rays, vu).rgb*sc*.3;
+ c += texture2D(bloom, vu).rgb*.1;
  c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .97);
  vec3 e = max(c - .8, 0.); c = min(c, .8) + .2*(1. - exp(-e/.2));
  c *= 1. - .2*smoothstep(.4, 1.1, length((vu - .5)*vec2(res.x/res.y, 1.)));
  c += (h(vu*res + fract(t*7.31)*91.7) - .5)*.035;
- gl_FragColor = vec4(c, 1.); }`, { scene: { value: main.texture }, bloom: { value: mips[0].texture }, occ: { value: aoB.texture }, rays: { value: rays.texture },
+ gl_FragColor = vec4(c, 1.); }`, { scene: { value: main.texture }, bloom: { value: mips[0].texture },
       dep, pInv, t: TU, res: { value: new T.Vector2() }, sunV: { value: new T.Vector3() }, fogC: { value: new T.Vector3(FOG.r, FOG.g, FOG.b) } });
     const pass = (m, rt) => { quad.material = m; renderer.setRenderTarget(rt); renderer.render(qs, qc); };
-    const sp = new T.Vector3(), fw = new T.Vector3();
     return {
       main,
       run() {
-        const P = cam.projectionMatrix.elements;
-        pInv.value.copy(cam.projectionMatrixInverse); proj.value.set(P[5], P[10], P[14]); asp.value = cam.aspect;
+        pInv.value.copy(cam.projectionMatrixInverse);
         fin.uniforms.sunV.value.copy(SUN).transformDirection(cam.matrixWorldInverse);
-        sp.copy(SUN).multiplyScalar(1000).add(cam.position).project(cam); ray.uniforms.sun.value.set(sp.x*.5 + .5, sp.y*.5 + .5);
-        cam.getWorldDirection(fw); ray.uniforms.on.value = sp.z < 1 ? T.MathUtils.smoothstep(fw.dot(SUN), .35, .8) : 0;   // seulement face au soleil
-        pass(ao, aoRT); pass(blur, aoB); if (ray.uniforms.on.value > 0) pass(ray, rays); else { renderer.setRenderTarget(rays); renderer.clear(); }
         let src = main;
         mips.forEach((m, i) => { const u = down.uniforms; u.src.value = src.texture; u.px.value.set(1 / src.width, 1 / src.height); u.th.value = i ? 0 : 1.15; pass(down, m); src = m; });
         renderer.autoClear = false;   // en remontant, chaque niveau s'ajoute au précédent
@@ -304,8 +252,7 @@ void main(){ vec3 c = texture2D(scene, vu).rgb, sc = vec3(1., .965, .88); float 
       },
       resize(w, h) {
         main.setSize(w, h); mips.forEach((m, i) => m.setSize(Math.max(1, w >> i + 1), Math.max(1, h >> i + 1)));
-        aoRT.setSize(w >> 1, h >> 1); aoB.setSize(w >> 1, h >> 1); rays.setSize(w >> 2, h >> 2);
-        full.value.set(1 / w, 1 / h); blur.uniforms.px.value.set(2 / w, 2 / h); fin.uniforms.res.value.set(w, h);
+        fin.uniforms.res.value.set(w, h);
       }
     };
   }
@@ -315,7 +262,7 @@ void main(){ vec3 c = texture2D(scene, vu).rgb, sc = vec3(1., .965, .88); float 
   }
   function setQ(q) {
     Q = q; size();
-    const s = sunL.shadow; s.mapSize.setScalar(q > 1 ? 4096 : 2048);
+    const s = sunL.shadow;
     if (s.map) { s.map.dispose(); s.map = null; }
     SH.shOn.value = 0; renderer.shadowMap.needsUpdate = true;
   }
@@ -378,7 +325,7 @@ void main(){ vec3 n = normalize(d); float h = max(n.y, 0.);
   // d'en dessous donne la hauteur de la première surface au-dessus du sol
   function grassField() {
     if (!renderer.capabilities.isWebGL2) return;   // shortcut: pas d'herbe en WebGL 1 (texture flottante lue par le vertex shader)
-    const S = 2, NB = Q > 1 ? 110 : 44, RG = Q > 1 ? 32 : 22, n = Math.ceil(RG / S) * 2;
+    const S = 2, NB = Q > 1 ? 70 : 44, RG = Q > 1 ? 26 : 22, n = Math.ceil(RG / S) * 2;
     const cov = new T.WebGLRenderTarget(2048, 2048, { minFilter: T.NearestFilter, magFilter: T.NearestFilter, generateMipmaps: false });
     const cc = new T.OrthographicCamera(-200, 200, 240, -240, 1, 400);   // x de -200 à 200, z de -220 à 260, vue d'en dessous
     cc.position.set(0, -60, 20); cc.up.set(0, 0, 1); cc.lookAt(0, 100, 20); cc.updateMatrixWorld();
