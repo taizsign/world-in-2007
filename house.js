@@ -3,10 +3,17 @@
 window.House = K => {
   const { T, scene, renderer, glassMat, canvasTex, hits, rnd, X, Y, Z } = K;
   const W2 = 22, D2 = 15, R = 7, H = 8;                      // demi-largeur, demi-profondeur, rayon des coins, hauteur
-  const STX = 14.5, STZ = 7, CX = 6, CZ = 10.2, PX = -9, PZ = -4.5;   // escalier, colonne-aquarium, bassin
-  const DX = -4.15, DZ = D2 - .82, DT = .85, CHX = -2.3, CHZ = 12.2, TZ = 7.6;   // bureau (centre, hauteur du plateau), chaise, table basse
+  // vu depuis l'entrée du salon, regard vers l'est : la baie à gauche, le bassin devant elle, au fond l'escalier dans son
+  // renfoncement entre la colonne-aquarium et le pan de mur au hublot, le canapé sous le hublot ; derrière soi, un second
+  // canapé face au grand bac
+  const STX = 17, STZ = -.5, CX = 15.6, CZ = -7, PX = 7.5, PZ = -8.4;   // escalier, colonne-aquarium, bassin
+  const AR = 4.5, AA = [-85 * Math.PI / 180, 56 * Math.PI / 180], AZ = STZ + AR * Math.sin(AA[0]), AX = STX + AR * Math.cos(AA[0]);   // niche de l'escalier : rayon, arc, retour
+  const DX = -4.15, DZ = D2 - .82, DT = .85, CHX = -2.3, CHZ = 12.2;   // bureau (centre, hauteur du plateau), chaise
+  const HF = 18.9, HW = [5.9, 10.1, 1.7, 5.6], HB = [19.45, 21.3, 1.1, 6.2, 5.3, 10.7];   // pan au hublot : façade, vitre (z, y), bac (x, y, z)
+  const SOFA = [[11, 8, 7.3, 6], [-19.6, -.3, 7.6, 6]];   // canapés en arc : centre de l'arc (qu'ils regardent), rayon du dossier, modules
+  const TB = [[14.3, 8, 0], [-15.6, -.3, 0]];   // tables basses (la première porte la petite télé)
   const MUL = [-15, -10, -5, -2.3, 2.3, 5, 10, 15];   // montants de la façade vitrée
-  const PL = [[19, -11, 1.25, 0], [-18.5, 11, 1.35, 2], [1.4, 12.8, 1, 1], [-9.6, 12.8, 1.1, 0]];   // plantes en pot (0 monstera, 1 oiseau de paradis, 2 palmier)
+  const PL = [[19, -11, 1.25, 0], [-18.5, 11, 1.35, 2], [1.4, 12.8, 1, 1], [-9.6, 12.8, 1.1, 0], [17.3, 3.2, 1.15, 0], [17.4, 13.1, 1.3, 0], [20.4, -6.3, 1.05, 1], [-12.4, -5.2, 1.05, 0]];   // plantes en pot (0 monstera, 1 oiseau de paradis, 2 palmier)
   const n3 = v => v.toFixed(3);
   const U = { value: 0 }, envMats = [], ups = [];
   const home = new T.Group(); home.position.set(X, Y, Z); scene.add(home);
@@ -33,42 +40,62 @@ float sunp(vec3 p){ vec3 L = vec3(.221, .643, -.734); float d = (-${n3(D2)} - p.
 `;
   // la lumière ambiante rendue presque neutre sur les blancs de l'intérieur (sinon tout vire au cyan)
   const NEU = 'reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, vec3(dot(reflectedLight.indirectDiffuse, vec3(.3333))), .6);';
+  // reflets de la pièce : le rayon réfléchi est prolongé jusqu'aux murs du salon (boîte), puis lu dans la photo à 360° prise
+  // au milieu ; le plafond laqué et les murs renvoient ainsi l'escalier, les bacs et le sol au bon endroit
+  const BOX = T.ShaderChunk.envmap_physical_pars_fragment.replace('reflectVec = inverseTransformDirection( reflectVec, viewMatrix );', `reflectVec = inverseTransformDirection( reflectVec, viewMatrix );
+ { vec3 bq = vW - vec3(${n3(X)}, ${n3(Y)}, ${n3(Z)}), rd = reflectVec + step(abs(reflectVec), vec3(1e-4))*1e-4, bt = max((vec3(${n3(W2)}, ${n3(H)}, ${n3(D2)}) - bq)/rd, (vec3(${n3(-W2)}, 0., ${n3(-D2)}) - bq)/rd);
+  if (max(max(abs(bq.x) - ${n3(W2)}, abs(bq.z) - ${n3(D2)}), max(-bq.y, bq.y - ${n3(H)})) < .05) reflectVec = normalize(bq + rd*max(min(min(bt.x, bt.y), bt.z), 0.) - vec3(0., 3.2, 0.)); }`);
+  console.assert(BOX !== T.ShaderChunk.envmap_physical_pars_fragment, 'reflets en boîte : morceau de three introuvable');
+  const boxed = s => { s.fragmentShader = s.fragmentShader.replace('#include <envmap_physical_pars_fragment>', BOX); };
   const INDOOR = `{ vec3 lq = vW - vec3(${n3(X)}, ${n3(Y)}, ${n3(Z)}); float inr = step(sdRoom(lq.xz), -.05)*step(lq.y, ${n3(H - .05)});
  reflectedLight.directDiffuse *= mix(1., .35, inr); reflectedLight.indirectDiffuse *= mix(1., .88, inr); }`;
   const neutral = m => { m.onBeforeCompile = s => {
     s.vertexShader = 'varying vec3 vW;\n' + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvW = (modelMatrix * vec4(transformed, 1.)).xyz;');
-    s.fragmentShader = 'varying vec3 vW;\n' + NZ + s.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + INDOOR + '\n' + NEU); }; return m; };
+    s.fragmentShader = 'varying vec3 vW;\n' + NZ + s.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + INDOOR + '\n' + NEU);
+    boxed(s); }; m.customProgramCacheKey = () => 'box'; return m; };   // une seule variante : le reflet en boîte ne joue que dans le salon
   const gloss = (color = 0xc2d0d8, roughness = .12) => { const m = neutral(new T.MeshStandardMaterial({ color, roughness })); envMats.push(m); return m; };
-  const caustic = (mode, color = 0xd0dce2) => {
-    const m = new T.MeshStandardMaterial({ color, roughness: .3, side: T.DoubleSide });   // peinture satinée : reflets doux
+  const RC = { texC: { value: null }, texMC: { value: new T.Matrix4() }, kC: { value: 0 }, pxC: { value: new T.Vector2(1 / 16, 1 / 16) } };   // reflet du plafond
+  const caustic = (mode, color, roughness) => {
+    const m = new T.MeshStandardMaterial({ color, roughness, side: T.DoubleSide });   // laque : le plafond est presque un miroir
     m.onBeforeCompile = s => {
-      s.uniforms.t = U;
-      s.vertexShader = 'varying vec3 vW;\n' + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvW = (modelMatrix * vec4(transformed, 1.)).xyz;');
-      s.fragmentShader = 'uniform float t; varying vec3 vW;\n' + CAU + NZ + s.fragmentShader
-        // ombre douce dans les angles (pied et haut des murs, pourtour du plafond), plinthe et joint creux au pied des murs
+      s.uniforms.t = U; Object.assign(s.uniforms, RC);
+      s.vertexShader = 'uniform mat4 texMC; varying vec3 vW; varying vec4 vRC;\n' + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvW = (modelMatrix * vec4(transformed, 1.)).xyz; vRC = texMC*vec4(transformed, 1.);');
+      s.fragmentShader = 'uniform float t; uniform sampler2D texC; uniform float kC; uniform vec2 pxC; varying vec3 vW; varying vec4 vRC;\n' + CAU + NZ + s.fragmentShader
+        .replace('#include <output_fragment>', mode ? `if (kC > .5) { vec3 v = normalize(cameraPosition - vW); vec4 o = vec4(pxC*.9*vRC.w, 0., 0.);
+ vec3 r = texture2DProj(texC, vRC).rgb*.36 + (texture2DProj(texC, vRC + o*vec4(1.5, .5, 0., 0.)).rgb + texture2DProj(texC, vRC + o*vec4(-.5, 1.5, 0., 0.)).rgb
+  + texture2DProj(texC, vRC + o*vec4(-1.5, -.5, 0., 0.)).rgb + texture2DProj(texC, vRC + o*vec4(.5, -1.5, 0., 0.)).rgb)*.16;
+ float ed = -sdRoom(lp.xz);
+ outgoingLight = mix(outgoingLight, r*vec3(.86,.98,1.), (.26 + .45*pow(1. - abs(v.y), 3.))*smoothstep(0., max(.1, fwidth(ed)*7.), ed)); }
+#include <output_fragment>` : '#include <output_fragment>')
+        // ombre douce au pied des murs et sur le pourtour du plafond ; l'ombre du bureau sur le mur
         .replace('#include <color_fragment>', `#include <color_fragment>
 vec3 lp = vW - vec3(${n3(X)}, ${n3(Y)}, ${n3(Z)});
-${mode ? 'diffuseColor.rgb *= mix(.8, 1., smoothstep(0., 2.5, -sdRoom(lp.xz)));'
-  : `float ay = fwidth(lp.y) + 1e-5;   // traits fins filtrés selon la taille du pixel : pâlis au loin au lieu de se casser en pointillés
-diffuseColor.rgb *= mix(.78, 1., smoothstep(0., 1.3, lp.y))*mix(.86, 1., smoothstep(0., .9, ${n3(H)} - lp.y))*mix(.9, 1., smoothstep(.14 - ay, .14 + ay, lp.y))
- *(1. - .3*(1. - smoothstep(.012 - ay, .012 + ay, abs(lp.y - .15)))*min(1., .012/ay));
-{ float u = abs(lp.x) < ${n3(W2 - R)} ? lp.x : abs(lp.z) < ${n3(D2 - R)} ? lp.z : 1e3, e = abs(fract(u/2.4 + .5) - .5)*2.4, au = fwidth(u) + 1e-5, on = step(.16, lp.y)*step(u, 1e2)*min(1., .007/au);   // joints sur les murs droits
-  diffuseColor.rgb *= (1. - .22*(1. - smoothstep(.007 - au, .007 + au, e))*on)*(1. + .1*(1. - smoothstep(.016 - au, .016 + au, e))*smoothstep(.009 - au, .009 + au, e)*on)
-   *(.985 + .03*fbm(vec2(lp.x + lp.z, lp.y)*1.3)); }
+${mode ? 'float inr = 1.;' : `vec2 inw = clamp(lp.xz, -vec2(${n3(W2 - R)}, ${n3(D2 - R)}), vec2(${n3(W2 - R)}, ${n3(D2 - R)})) - lp.xz;
+float inr = step(0., dot(cameraPosition.xz - vW.xz, inw));   // face tournée vers le salon
+float alc = 1. - step(${n3(AR + .3)}, length(lp.xz - vec2(${n3(STX)}, ${n3(STZ)}))); inr *= 1. - alc;   // niche de l'escalier`}
+diffuseColor.rgb *= mix(vec3(1.), vec3(.6,.89,.93), inr);
+${mode ? 'diffuseColor.rgb *= mix(.86, 1., smoothstep(0., 2.5, -sdRoom(lp.xz)));'
+  : `diffuseColor.rgb *= mix(.8, 1., smoothstep(0., 1.4, lp.y))*(.985 + .03*fbm(vec2(lp.x + lp.z, lp.y)*1.3));
 diffuseColor.rgb *= 1. - .3*step(lp.y, ${n3(DT - .08)})*(1. - smoothstep(0., .4, ${n3(DT - .08)} - lp.y))*step(${n3(D2 - .3)}, lp.z)*(1. - smoothstep(1.3, 1.7, abs(lp.x - (${n3(DX)}))));`}`)
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor *= .8 + .4*vn(vec2(vW.x + vW.z, vW.y)*1.9);')
+        .replace('#include <envmap_physical_pars_fragment>', BOX)
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor *= .85 + .3*vn(vec2(vW.x + vW.z, vW.y)*1.3);')
         // à l'intérieur le soleil direct n'entre presque pas
-        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse *= .3; reflectedLight.indirectDiffuse *= .9;\n' + NEU)
-        // reflets d'eau seulement près de l'eau (grand bac, bassin, colonne) et plus doux ; jour du puits de lumière au plafond
+        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+reflectedLight.directDiffuse *= .3; reflectedLight.indirectDiffuse *= .9; reflectedLight.indirectSpecular *= mix(1., ${mode ? '2.5' : '1.8'}, inr);
+` + NEU)
+        // reflets d'eau dansants sur tous les murs et le plafond, plus vifs en haut et près de l'eau (grand bac, bassin, colonne,
+        // hublot) ; jour du puits de lumière au plafond
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-float wm = max(max((1. - smoothstep(0., 9., lp.x + ${n3(W2)}))*(1. - smoothstep(8., 12., abs(lp.z))), 1. - smoothstep(5., 11., length(lp.xz - vec2(${n3(PX)}, ${n3(PZ)})))), 1. - smoothstep(2.5, 6., length(lp.xz - vec2(${n3(CX)}, ${n3(CZ)}))));
-if (wm > .01) { vec2 cp = ${mode ? 'lp.xz' : 'vec2(lp.x + lp.z, lp.y)'}*.45; totalEmissiveRadiance += vec3(.55,.92,1.)*(cauw(cp, t, .35)*.6 + cauw(cp*1.7 + 3., t*1.3, .35)*.4)*.3*wm; }
-${mode ? `totalEmissiveRadiance += vec3(.95,.98,1.)*.22*(1. - smoothstep(3., 7.5, length(lp.xz - vec2(${n3(STX)}, ${n3(STZ)}))));` : ''}`);
+float wm = max(max((1. - smoothstep(0., 9., lp.x + ${n3(W2)}))*(1. - smoothstep(8., 12., abs(lp.z))), 1. - smoothstep(5., 11., length(lp.xz - vec2(${n3(PX)}, ${n3(PZ)})))), max(1. - smoothstep(2.5, 6., length(lp.xz - vec2(${n3(CX)}, ${n3(CZ)}))), 1. - smoothstep(2., 7., length(lp.xz - vec2(${n3(HF + 1)}, ${n3((HW[0] + HW[1]) / 2)})))));
+wm = max(wm, ${mode ? '.5' : '.25 + .4*smoothstep(2., 6.5, lp.y)'});
+{ vec2 cp = ${mode ? 'lp.xz' : 'vec2(lp.x + lp.z, lp.y)'}*.42; totalEmissiveRadiance += vec3(.55,.92,1.)*(cauw(cp, t, .3)*.6 + cauw(cp*1.7 + 3., t*1.3, .3)*.4)*.32*wm; }
+totalEmissiveRadiance += vec3(.9,.98,1.)*${mode ? '.3' : '.26*smoothstep(0., 7., lp.y)'}*${mode ? 'inr' : 'max(inr, 2.*alc)'}*(1. - smoothstep(3., ${mode ? '8.' : '9.'}, length(lp.xz - vec2(${n3(STX)}, ${n3(STZ)}))));`);
     };
     m.customProgramCacheKey = () => 'cau' + mode; m.extensions = { derivatives: true };   // fwidth en WebGL 1
     envMats.push(m); return m;
   };
-  const white = gloss(), wallM = caustic(0), ceilM = caustic(1);
+  const white = gloss(0xd6e6ea, .1), blue = gloss(0x1d8ed6, .12), wallM = caustic(0, 0xcfe7ea, .2), ceilM = caustic(1, 0xd8eef1, .04);
+  blue.side = T.DoubleSide; blue.emissive.setHex(0x0b3f78);
   const pane = new T.MeshStandardMaterial({ color: 0xd9fbff, transparent: true, opacity: .12, roughness: .03, metalness: .2, side: T.DoubleSide, depthWrite: false });
   envMats.push(pane);
 
@@ -78,17 +105,33 @@ ${mode ? `totalEmissiveRadiance += vec3(.95,.98,1.)*.22*(1. - smoothstep(3., 7.5
   const rrect = (w, d, r) => rrp(new T.Shape(), 0, 0, w, d, r);
   const holed = (s, y) => { s.holes.push(new T.Path().absarc(STX, y, 3, 0, Math.PI * 2, true)); return s; };
   const cg = new T.ShapeGeometry(holed(rrect(W2, D2, R), STZ), 24); cg.rotateX(Math.PI / 2);
-  add(cg, ceilM, 0, H, 0);
+  const ceil = add(cg, ceilM, 0, H, 0);
   [[W2 - R, D2 - R, 0], [-(W2 - R), D2 - R, 1.5], [W2 - R, -(D2 - R), .5], [-(W2 - R), -(D2 - R), 1]].forEach(([x, z, a]) =>
     add(new T.CylinderGeometry(R, R, H, 24, 1, true, a * Math.PI, Math.PI / 2), wallM, x, H / 2, z));
   add(new T.PlaneGeometry(2 * (W2 - R), H), wallM, 0, H / 2, D2);
   add(new T.PlaneGeometry(2 * (D2 - R), H), wallM, W2, H / 2, 0).rotation.y = Math.PI / 2;
-  const rg = new T.ExtrudeGeometry(holed(rrect(W2 + .4, D2 + .4, R + .4), -STZ), { depth: .7, bevelEnabled: true, bevelThickness: .25, bevelSize: .25, bevelSegments: 3, curveSegments: 24 });
-  rg.rotateX(-Math.PI / 2); add(rg, white, 0, H, 0);
+  // dalle du toit : son biseau du dessous reste au-dessus du plafond laqué (sinon il le cache), le dessus ne bouge pas (H + .95)
+  const rg = new T.ExtrudeGeometry(holed(rrect(W2 + .4, D2 + .4, R + .4), -STZ), { depth: .43, bevelEnabled: true, bevelThickness: .25, bevelSize: .25, bevelSegments: 3, curveSegments: 24 });
+  rg.rotateX(-Math.PI / 2); add(rg, white, 0, H + .27, 0);
   const grass = new T.ShapeGeometry(holed(rrect(W2 - .8, D2 - .8, R - .8), -STZ), 24); grass.rotateX(-Math.PI / 2);
   add(grass, new T.MeshStandardMaterial({ color: 0x5fd13f, roughness: .8 }), 0, H + .98, 0);
   add(new T.CylinderGeometry(3, 3, 1.05, 40, 1, true), new T.MeshStandardMaterial({ color: 0xffffff, side: T.BackSide }), STX, H + .5, STZ);
   add(new T.SphereGeometry(3.2, 40, 16, 0, Math.PI * 2, 0, Math.PI / 2), glassMat(0xd8fbff, .05), STX, H + 1, STZ);
+  // gorge en quart de rond tout autour : le plafond descend dans les murs sans arête, comme une coque d'un seul tenant
+  {
+    const CR = 1.3, J = 8, ring = [], pos = [], nor = [], idx = [], a = W2 - R, b = D2 - R;
+    const side = (x0, z0, x1, z1, nx, nz) => ring.push([x0, z0, nx, nz], [x1, z1, nx, nz]);
+    const corner = (cx, cz, a0) => { for (let i = 0; i <= 16; i++) { const t = a0 + i / 16 * Math.PI / 2, c = Math.cos(t), sn = Math.sin(t); ring.push([cx + c * R, cz + sn * R, -c, -sn]); } };
+    side(-a, -D2, a, -D2, 0, 1); corner(a, -b, -Math.PI / 2); side(W2, -b, W2, b, -1, 0); corner(a, b, 0);
+    side(a, D2, -a, D2, 0, -1); corner(-a, b, Math.PI / 2); side(-W2, b, -W2, -b, 1, 0); corner(-a, -b, Math.PI);
+    ring.forEach(([x, z, nx, nz], i) => {
+      for (let j = 0; j <= J; j++) { const t = j / J * Math.PI / 2, c = Math.cos(t), sn = Math.sin(t), d = CR * (1 - c);
+        pos.push(x + nx * d, H - CR + CR * sn, z + nz * d); nor.push(nx * c, -sn, nz * c); }
+      if (i) for (let j = 0; j < J; j++) { const p0 = (i - 1) * (J + 1) + j, p1 = p0 + J + 1; idx.push(p0, p1, p0 + 1, p1, p1 + 1, p0 + 1); }
+    });
+    const cove = new T.BufferGeometry(); cove.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); cove.setAttribute('normal', new T.Float32BufferAttribute(nor, 3)); cove.setIndex(idx);
+    add(cove, wallM);
+  }
 
   // --- façade vitrée côté lac, porte ouverte au milieu, terrasse en demi-lune
   MUL.forEach(x => add(new T.BoxGeometry(.22, H, .3), white, x, H / 2, -D2));
@@ -96,65 +139,68 @@ ${mode ? `totalEmissiveRadiance += vec3(.95,.98,1.)*.22*(1. - smoothstep(3., 7.5
   [-8.65, 8.65].forEach(x => add(new T.PlaneGeometry(12.7, H), pane, x, H / 2, -D2));
   add(new T.CylinderGeometry(10, 10, .3, 48, 1, false, Math.PI / 2, Math.PI), white, 0, -.15, -D2);
 
-  // --- sol en grandes dalles de marbre poli : la scène vue d'en dessous est projetée sur le sol, un peu floue et
-  // légèrement différente d'une dalle à l'autre ; joints, veines, taches de soleil de la baie vitrée, ombres de contact
+  // --- sol en résine coulée d'une pièce, teintée d'eau et polie comme un miroir : la scène vue d'en dessous y est projetée,
+  // à peine ondulée ; taches de soleil de la baie vitrée, ombres de contact, reflets d'eau qui dansent près des bacs
   const rt = new T.WebGLRenderTarget(16, 16), texM = new T.Matrix4(), rvp = new T.Matrix4(), vcam = new T.PerspectiveCamera();
   const blob = (x, z, r, k, w) => `ao *= 1. - ${n3(k)}*(1. - smoothstep(0., ${n3(w)}, length(p - vec2(${n3(x)}, ${n3(z)})) - ${n3(r)}));`;
-  const AO = [blob(PX, PZ, 5.8, .35, .9), blob(CX, CZ, 2.3, .4, 1), blob(STX, STZ, .45, .3, .6), blob(-4, TZ, 1.1, .35, .8), blob(CHX, CHZ, .4, .35, .6), ...PL.map(([x, z, s]) => blob(x, z, .62 * s, .35, .7))].join('\n ');
+  const arcPts = ([cx, cz, r, n], k = .55) => [...Array(n)].map((_, i) => { const a = ((i + .5) / n - .5) * n / (r - k); return [cx + Math.cos(a) * (r - k), cz + Math.sin(a) * (r - k)]; });
+  const AO = [blob(PX, PZ, 5.8, .35, .9), blob(CX, CZ, 2.3, .4, 1), blob(STX, STZ, .45, .3, .6), blob(CHX, CHZ, .4, .35, .6), ...PL.map(([x, z, s]) => blob(x, z, .62 * s, .35, .7)),
+    ...TB.map(([x, z]) => blob(x, z, .55, .3, .8)), ...SOFA.flatMap(f => arcPts(f).map(([x, z]) => blob(x, z, .45, .3, .7)))].join('\n ');
   const floorM = new T.ShaderMaterial({ extensions: { derivatives: true }, uniforms: { tex: { value: rt.texture }, texM: { value: texM }, t: U, k: { value: 0 }, px: { value: new T.Vector2(1 / 16, 1 / 16) } },
     vertexShader: 'uniform mat4 texM; varying vec4 vR; varying vec3 vW; varying vec3 vL; void main(){ vL = position; vR = texM*vec4(position,1.); vec4 w = modelMatrix*vec4(position,1.); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }',
     fragmentShader: `uniform sampler2D tex; uniform float t; uniform float k; uniform vec2 px; varying vec4 vR; varying vec3 vW; varying vec3 vL; ${CAU}${NZ}
 void main(){ vec2 p = vL.xz; vec3 v = normalize(cameraPosition - vW);
- vec2 s = p/1.2, id = floor(s), f = fract(s);
- float gd = min(min(f.x, 1. - f.x), min(f.y, 1. - f.y))*1.2, aa = fwidth(gd), gm = (1. - smoothstep(.003, .003 + aa*1.5, gd))*min(1., .004/max(aa, .0001));
- float hs = h21(id); vec2 q = p + hs*37.; float mv = fbm(q*.55);
- float vein = (1. - smoothstep(0., .02 + .09*vn(q*.8 + 4.), abs(sin((q.x*.35 + q.y*.6 + mv*4.2)*2.4))))*smoothstep(.38, .72, fbm(q*.27 + 9.));
- vec3 base = vec3(.86,.89,.9)*(.93 + .1*fbm(q*1.3))*(.97 + .03*hs);
- base = mix(base, vec3(.64,.7,.74), vein*.3);
- float L = length(cameraPosition - vW), v2 = (1. - smoothstep(0., .008 + .02*vn(q*2.1), abs(sin((q.x*.8 - q.y*.45 + fbm(q*.9 + 2.)*3.4)*4.1))))*smoothstep(.45, .8, fbm(q*.5 + 3.));
- base = mix(base, vec3(.7,.74,.77), v2*.24*(1. - smoothstep(5., 18., L)));   // veines fines, effacées au loin (pas de scintillement)
- base *= mix(vec3(1.), vec3(1.025,1.,.95), smoothstep(.55, .85, fbm(q*.21 + 5.)));   // nuages dorés dans la pierre
- base = mix(base, vec3(.62,.68,.7), gm*.8);
- base += vec3(.07)*(1. - smoothstep(.004, .004 + aa*1.5, abs(gd - .014)))*min(1., .004/max(aa, .0001));   // biseau poli au bord de chaque dalle
- float ao = mix(.7, 1., smoothstep(0., 1.4, -sdRoom(p)));
+ vec3 base = vec3(.6,.84,.87)*(.97 + .05*fbm(p*.11 + 3.));
+ float ao = mix(.72, 1., smoothstep(0., 1.4, -sdRoom(p)));
  ao = mix(ao, 1., step(p.y, -13.)*step(abs(p.x), 15.5)*.6);
  ${AO}
  { vec2 b = abs(p - vec2(${n3(DX)}, ${n3(DZ)})) - vec2(1.45, .75); ao *= 1. - .35*(1. - smoothstep(0., .7, length(max(b, 0.)) + min(max(b.x, b.y), 0.))); }
+ { vec2 b = abs(p - vec2(${n3((HF + W2) / 2)}, 8.)) - vec2(${n3((W2 - HF) / 2)}, 3.5); ao *= 1. - .3*(1. - smoothstep(0., .9, length(max(b, 0.)) + min(max(b.x, b.y), 0.))); }
  ao *= 1. - .16*(1. - smoothstep(0., .8, abs(length(p - vec2(${n3(STX)}, ${n3(STZ)})) - 1.75) - 1.35));
  base = (base + vec3(1.,.95,.82)*.3*sunp(vec3(p.x, 0., p.y)))*ao;
- vec4 rp = vR + vec4((vec2(h21(id + 7.), h21(id + 13.)) - .5)*.006*vR.w, 0., 0.), o = vec4(px*1.2*vR.w, 0., 0.);
+ vec2 w = vec2(vn(p*.9 + 2.), vn(p*.8 + 9.)) - .5;   // la résine n'est pas tout à fait plane : le reflet ondule à peine
+ vec4 rp = vR + vec4(w*.012*vR.w, 0., 0.), o = vec4(px*.9*vR.w, 0., 0.);
  vec3 r = texture2DProj(tex, rp).rgb*.36 + (texture2DProj(tex, rp + o*vec4(1.5, .5, 0., 0.)).rgb + texture2DProj(tex, rp + o*vec4(-.5, 1.5, 0., 0.)).rgb
   + texture2DProj(tex, rp + o*vec4(-1.5, -.5, 0., 0.)).rgb + texture2DProj(tex, rp + o*vec4(.5, -1.5, 0., 0.)).rgb)*.16;
- float ed = -sdRoom(p), fr = (.16 + .6*pow(1. - max(v.y, 0.), 3.))*(1. - gm*.8)*k*smoothstep(0., max(.08, fwidth(ed)*7.), ed);   // au pied des murs, le flou du reflet irait chercher l'extérieur (l'herbe)
- vec3 c = mix(base, r*mix(1., ao, .5), fr);
- float m = (1. - smoothstep(0., 6., p.x + ${n3(W2)}))*(1. - smoothstep(8., 9.5, abs(p.y))) + 1. - smoothstep(2.3, 5., length(p - vec2(${n3(CX)}, ${n3(CZ)})));
- if (m > .01) c += vec3(.5,.9,1.)*cauw(p*.6, t, .3)*.12*min(m, 1.);
+ float ed = -sdRoom(p), fr = (.3 + .55*pow(1. - max(v.y, 0.), 3.))*k*smoothstep(0., max(.08, fwidth(ed)*7.), ed);   // au pied des murs, le flou du reflet irait chercher l'extérieur (l'herbe)
+ vec3 c = mix(base, r*mix(1., ao, .4)*vec3(.92,1.,1.), fr);
+ float m = (1. - smoothstep(0., 6., p.x + ${n3(W2)}))*(1. - smoothstep(8., 9.5, abs(p.y))) + 1. - smoothstep(2.3, 5., length(p - vec2(${n3(CX)}, ${n3(CZ)})))
+  + 1. - smoothstep(1., 5., length(p - vec2(${n3(HF)}, 8.)));
+ c += vec3(.5,.9,1.)*cauw(p*.6, t, .3)*(.035 + .1*min(m, 1.));
  gl_FragColor = vec4(c, 1.); }` });
   const fg = new T.ShapeGeometry(rrect(W2, D2, R), 24); fg.rotateX(-Math.PI / 2);
   const floor = add(fg, floorM, 0, .01, 0);
   const cp = new T.Vector3(), lk = new T.Vector3(), rot = new T.Matrix4(), v2 = new T.Vector2();
-  function reflect(cam, hide) {
+  const rtC = new T.WebGLRenderTarget(16, 16), rvpC = new T.Matrix4(), vcamC = new T.PerspectiveCamera(); RC.texC.value = rtC.texture;
+  // la scène vue dans un plan horizontal (sol : sg = 1, plafond : sg = -1), rendue à demi-résolution dans r
+  function pass(cam, fy, sg, r, vc, rv, tm, mesh, hide) {
+    if (r.width !== v2.x || r.height !== v2.y) r.setSize(v2.x, v2.y);
+    lk.set(0, 0, -1).applyMatrix4(rot).add(cp); lk.y = 2 * fy - lk.y;
+    vc.position.set(cp.x, 2 * fy - cp.y, cp.z);
+    vc.up.set(0, 1, 0).applyMatrix4(rot); vc.up.y *= -1;
+    vc.lookAt(lk); vc.near = cam.near; vc.far = cam.far; vc.projectionMatrix.copy(cam.projectionMatrix);
+    vc.updateMatrixWorld(); vc.matrixWorldInverse.copy(vc.matrixWorld).invert();
+    rv.set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, .5, .5, 0, 0, 0, 1).multiply(vc.projectionMatrix).multiply(vc.matrixWorldInverse); tm.copy(rv).multiply(mesh.matrixWorld);
+    K.oblique(vc, 0, sg, 0, -sg * fy);   // le plan coupe la vue miroir (plan proche oblique)
+    mesh.visible = false; hide.forEach(m => { m.visible = false; });
+    renderer.setRenderTarget(r); renderer.clear(); renderer.render(scene, vc); renderer.setRenderTarget(null);
+    mesh.visible = true; hide.forEach(m => { m.visible = true; });
+  }
+  function reflect(cam, hide, high = true) {
     cam.updateMatrixWorld();
     cp.setFromMatrixPosition(cam.matrixWorld);
-    const fy = Y + .01, near = Math.abs(cp.x - X) < W2 + 14 && Math.abs(cp.z - Z) < D2 + 14 && cp.y > fy && cp.y < Y + H + 4;
-    floorM.uniforms.k.value = near ? 1 : 0;
-    if (!near) return;
-    renderer.getDrawingBufferSize(v2);
-    const w = Math.max(2, v2.x >> 1), h = Math.max(2, v2.y >> 1);
-    if (rt.width !== w || rt.height !== h) { rt.setSize(w, h); floorM.uniforms.px.value.set(1 / w, 1 / h); }
-    rot.extractRotation(cam.matrixWorld);
-    lk.set(0, 0, -1).applyMatrix4(rot).add(cp); lk.y = 2 * fy - lk.y;
-    vcam.position.set(cp.x, 2 * fy - cp.y, cp.z);
-    vcam.up.set(0, 1, 0).applyMatrix4(rot); vcam.up.y *= -1;
-    vcam.lookAt(lk); vcam.near = cam.near; vcam.far = cam.far; vcam.projectionMatrix.copy(cam.projectionMatrix);
-    vcam.updateMatrixWorld(); vcam.matrixWorldInverse.copy(vcam.matrixWorld).invert();
-    rvp.set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, .5, .5, 0, 0, 0, 1).multiply(vcam.projectionMatrix).multiply(vcam.matrixWorldInverse); texM.copy(rvp).multiply(floor.matrixWorld);
-    // le sol coupe la vue miroir (plan proche oblique)
-    K.oblique(vcam, 0, 1, 0, -fy);
-    const gm = glassA.material; glassA.material = glassAM;   // la vue depuis l'eau n'a pas de sens dans le reflet
-    floor.visible = false; hide.forEach(m => { m.visible = false; });
-    renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, vcam); renderer.setRenderTarget(null);
-    floor.visible = true; hide.forEach(m => { m.visible = true; }); glassA.material = gm;
+    const fy = Y + .01, near = Math.abs(cp.x - X) < W2 + 14 && Math.abs(cp.z - Z) < D2 + 14 && cp.y > fy && cp.y < Y + H + 4, up = near && high && cp.y < Y + H - .3;
+    floorM.uniforms.k.value = RC.kC.value = 0;   // pendant les rendus miroirs, sol, bassin et plafond ne lisent pas leur propre reflet
+    if (near) {
+      renderer.getDrawingBufferSize(v2); v2.set(Math.max(2, v2.x >> 1), Math.max(2, v2.y >> 1));
+      floorM.uniforms.px.value.set(1 / v2.x, 1 / v2.y); RC.pxC.value.set(1 / v2.x, 1 / v2.y);
+      rot.extractRotation(cam.matrixWorld);
+      const gm = glassA.material; glassA.material = glassAM;   // la vue depuis l'eau n'a pas de sens dans le reflet
+      pass(cam, fy, 1, rt, vcam, rvp, texM, floor, hide);
+      if (up) pass(cam, Y + H, -1, rtC, vcamC, rvpC, RC.texMC.value, ceil, hide);
+      glassA.material = gm;
+    }
+    floorM.uniforms.k.value = near ? 1 : 0; RC.kC.value = up ? 1 : 0;
   }
 
   const up = new T.Vector3(0, 1, 0), o = new T.Object3D(), cc = new T.Color();
@@ -177,6 +223,7 @@ void main(){ vec2 p = vL.xz; vec3 v = normalize(cameraPosition - vW);
   // nage) l'éteint (le rouge d'abord) et la noie dans un bleu-vert lumineux, plus clair vers la surface : la profondeur se lit
   const WV = `float wpath(vec3 p){ vec3 c = cameraPosition - ${HM}, d = p - c; float L = length(d), e = 0.;
  if (p.x < -21.5) { vec3 i = 1./(d + 1e-5), a = (vec3(-30., .5, -8.) - c)*i, b = (vec3(-22., ${n3(.5 + TH)}, 8.) - c)*i, n = min(a, b); e = max(max(n.x, n.y), n.z); }
+ else if (p.x > ${n3(HB[0] - .15)}) { vec3 i = 1./(d + 1e-5), a = (vec3(${n3(HB[0])}, ${n3(HB[2])}, ${n3(HB[4])}) - c)*i, b = (vec3(${n3(HB[1])}, ${n3(HB[3])}, ${n3(HB[5])}) - c)*i, n = min(a, b); e = max(max(n.x, n.y), n.z); }
  else { vec2 o = c.xz - vec2(${n3(CX)}, ${n3(CZ)}), q = d.xz; float A = max(dot(q, q), 1e-5), B = dot(o, q), D = B*B - A*(dot(o, o) - 3.4225); e = D > 0. ? (-B - sqrt(D))/A : 0.; }
  return L*(1. - clamp(e, 0., 1.)); }
 vec3 wfog(vec3 c, vec3 w){ vec3 p = w - ${HM}; float s = wpath(p), h = clamp((p.y - .4)/7., 0., 1.);
@@ -215,14 +262,14 @@ void main(){ float y = clamp((L.y + hs.y)/(2.*hs.y), 0., 1.); vec3 c;
   add(new T.BoxGeometry(8, TH, 16), [new T.MeshBasicMaterial({ visible: false }), tA, tA, tA, tA, tA], -26, .5 + TH / 2, 0);
   // les vitres épaisses : presque invisibles de face, plus brillantes de biais, des reflets de verre poli (bandes douces et un
   // trait vif), un liseré cyan et un halo le long des tranches ; sur la colonne, des reflets verticaux qui suivent le regard
-  const aquaGlass = cyl => new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, extensions: { derivatives: true }, uniforms: { cyl: { value: cyl } },
+  const aquaGlass = (cyl, np = 3) => new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, extensions: { derivatives: true }, uniforms: { cyl: { value: cyl }, np: { value: np } },
     vertexShader: 'varying vec3 vW; varying vec2 vU; void main(){ vU = uv; vec4 w = modelMatrix*vec4(position,1.); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }',
-    fragmentShader: `uniform float cyl; varying vec3 vW; varying vec2 vU;
+    fragmentShader: `uniform float cyl; uniform float np; varying vec3 vW; varying vec2 vU;
 void main(){ vec3 v = normalize(cameraPosition - vW), n = cyl > .5 ? normalize(vec3(vW.x - ${n3(X + CX)}, 0., vW.z - ${n3(Z + CZ)})) : vec3(1., 0., 0.);
  float f = pow(max(1. - abs(dot(n, v)), 0.), 3.), y = vU.y, e, g;
  if (cyl > .5) { vec2 r = normalize(reflect(-v, n).xz + 1e-5); e = min(y, 1. - y)*${n3(CH)};
   g = pow(max(dot(r, vec2(-.707, .707)), 0.), 90.)*.5 + pow(max(dot(r, vec2(.8, .6)), 0.), 6.)*.1 + pow(max(dot(r, vec2(-.2, -.98)), 0.), 300.)*.45; }
- else { float u = fract(vU.x*3.), d = u*1.6 + y*.9 + .2*v.z, aw = fwidth(d); e = min(min(u, 1. - u)*5.333, min(y, 1. - y)*${n3(TH)});
+ else { float u = fract(vU.x*np), d = u*1.6 + y*.9 + .2*v.z, aw = fwidth(d); e = min(min(u, 1. - u)*16./np, min(y, 1. - y)*${n3(TH)});
   g = smoothstep(0., .12, d - .55)*(1. - smoothstep(.12, .5, d - .55))*.1 + (1. - smoothstep(0., .012 + aw, abs(d - 1.28)))*.22 + smoothstep(0., .06, d - 1.36)*(1. - smoothstep(.06, .2, d - 1.36))*.07; }
  float edge = (1. - smoothstep(.1, .22, e))*.45 + (1. - smoothstep(.1, .8, e))*.12;
  g += smoothstep(.75, 1., y)*.08;
@@ -278,8 +325,26 @@ void main(){ vec3 lp = vW - vec3(${n3(X)}, ${n3(Y)}, ${n3(Z)}), d = normalize(vW
 void main(){ vec3 p = vW - ${HM}; gl_FragColor = vec4(wfog(sand(p.xz*1.3, t, length(vW - cameraPosition)), vW), 1.); }` });
   add(new T.CircleGeometry(1.85, 48).rotateX(-Math.PI / 2), sandM, CX, .32, CZ);
   const glassC = add(new T.CylinderGeometry(1.95, 1.95, CH, 64, 1, true), aquaGlass(1), CX, CH / 2 + .3, CZ);
-  [.15, H - .15].forEach(y => add(new T.CylinderGeometry(2.3, 2.3, .3, 48), white, CX, y, CZ));
+  [.15, H - .15].forEach(y => add(new T.CylinderGeometry(2.3, 2.3, .3, 48), y > 1 ? blue : white, CX, y, CZ));
   [.31, H - .31].forEach(y => add(new T.TorusGeometry(1.98, .03, 6, 96).rotateX(Math.PI / 2), led, CX, y, CZ));
+  // le pan de mur épais au hublot : façade laquée percée d'une vitre aux coins ronds, cadre bleu épais, petit bac derrière ;
+  // côté escalier il finit en pilier qui s'évase jusqu'au sol comme une vague, côté jardin en pilier droit
+  const [hz0, hz1, hy0, hy1] = HW, [bx0, bx1, by0, by1, bz0, bz1] = HB, hzm = (hz0 + hz1) / 2, hym = (hy0 + hy1) / 2;
+  const tP = tankM(new T.Vector3((bx1 - bx0) / 2, (by1 - by0) / 2, (bz1 - bz0) / 2), 0);
+  add(new T.BoxGeometry(bx1 - bx0, by1 - by0, bz1 - bz0), [tP, new T.MeshBasicMaterial({ visible: false }), tP, tP, tP, tP], (bx0 + bx1) / 2, (by0 + by1) / 2, (bz0 + bz1) / 2);
+  {
+    const plate = rrp(new T.Shape(), 8, H / 2, 3.4, H / 2 + .1, .01); plate.holes.push(rrp(new T.Path(), hzm, hym, (hz1 - hz0) / 2, (hy1 - hy0) / 2, .85));
+    const pg = new T.ExtrudeGeometry(plate, { depth: bx0 - HF - .3, bevelEnabled: true, bevelThickness: .15, bevelSize: .15, bevelSegments: 4, curveSegments: 20 });
+    pg.rotateY(-Math.PI / 2).translate(bx0 - .15, 0, 0); add(pg, white);
+    const fr = rrp(new T.Shape(), hzm, hym, (hz1 - hz0) / 2 + .2, (hy1 - hy0) / 2 + .2, 1.05); fr.holes.push(rrp(new T.Path(), hzm, hym, (hz1 - hz0) / 2 - .04, (hy1 - hy0) / 2 - .04, .81));
+    const fg2 = new T.ExtrudeGeometry(fr, { depth: .5, bevelEnabled: true, bevelThickness: .09, bevelSize: .09, bevelSegments: 4, curveSegments: 20 });
+    fg2.rotateY(-Math.PI / 2).translate(HF + .38, 0, 0); add(fg2, blue);
+    const pil = (x, z, prof) => add(new T.LatheGeometry(prof.map(([r, y]) => new T.Vector2(r, y)), 48), white, x, 0, z);
+    pil(HF + 1.55, hz0 - 1.6, [[0, 0], [2.35, 0], [2.2, .06], [1.9, .3], [1.66, .8], [1.56, 1.6], [1.55, H + .1], [0, H + .1]]);
+    pil(HF + 1.1, hz1 + 1.6, [[0, 0], [1.3, 0], [1.16, .15], [1.1, .5], [1.1, H + .1], [0, H + .1]]);
+  }
+  const glassP = add(new T.PlaneGeometry(hz1 - hz0, hy1 - hy0), aquaGlass(0, 1), HF + .3, hym, hzm); glassP.rotation.y = Math.PI / 2;
+  [hy0 - .02, hy1 + .02].forEach(y => add(new T.BoxGeometry(.04, .035, hz1 - hz0 - 1.4), led, HF + .32, y, hzm));
   const inC = (r = 1.6) => { const a = rnd(0, 6.28), d = Math.sqrt(Math.random()) * r; return [CX + Math.cos(a) * d, CZ + Math.sin(a) * d]; };
   // plantes d'eau : de longs rubans (vallisnérie) qui se vrillent et ondulent, en massifs au fond du bac, des touffes
   // d'échinodorus aux feuilles en lance, un gazon fin devant ; bords lissés (couverture alpha), nervures qui s'effacent au
@@ -319,10 +384,11 @@ void main(){
     for (let j = 0, n = 7 + (c % 5); j < n; j++) kl.push([cx + rnd(-.45, .45), .5, Math.max(-7.7, Math.min(7.7, cz + rnd(-.45, .45))), rnd(3.4, 6.5) * (c < 10 ? 1 : .7)]);
   }
   for (let i = 0; i < 18; i++) { const [x, z] = inC(1.3); kl.push([x, .3, z, rnd(3.8, 7)]); }
+  for (let i = 0; i < 34; i++) { const back = i < 22; kl.push([back ? rnd(bx1 - .7, bx1 - .2) : rnd(bx0 + .3, bx1 - .6), by0, rnd(bz0 + .25, bz1 - .25), back ? rnd(2.6, 4.5) : rnd(1.2, 2.6)]); }
   const kelp = new T.InstancedMesh(new T.PlaneGeometry(1, 1, 1, 12).translate(0, .5, 0), kelpM, kl.length);
   kl.forEach(([x, y, z, h], i) => { o.position.set(x, y, z); o.rotation.set(0, rnd(0, 3.14), 0); const w = rnd(.1, .19); o.scale.set(w, h, w); o.updateMatrix(); kelp.setMatrixAt(i, o.matrix); });
   const swordM = kelpM.clone(); swordM.uniforms.t = U; swordM.uniforms.kind.value = 1;
-  const tufts = [...[...Array(7)].map(() => [rnd(-27, -24), .5, rnd(-7, 7), 7]), [CX + .7, .3, CZ - .5, 5], [CX - .8, .3, CZ + .4, 5]];
+  const tufts = [...[...Array(7)].map(() => [rnd(-27, -24), .5, rnd(-7, 7), 7]), [CX + .7, .3, CZ - .5, 5], [CX - .8, .3, CZ + .4, 5], ...[...Array(4)].map((_, i) => [rnd(bx0 + .4, bx1 - .4), by0, bz0 + .7 + i * 1.15, 6])];
   const clumps = [...Array(26)].map(() => [rnd(-25, -22.6), rnd(-7.6, 7.6)]);
   const sword = new T.InstancedMesh(new T.PlaneGeometry(1, 1, 1, 8).translate(0, .5, 0), swordM, tufts.reduce((n, c) => n + c[3], 0) + clumps.length * 12);
   let si = 0; tufts.forEach(([x, y, z, n]) => { for (let j = 0; j < n; j++) {
@@ -336,19 +402,19 @@ void main(){
   stoneG.computeVertexNormals();
   const SC = [0xf4f6f2, 0xe4ebe8, 0xd8ccb6, 0xbfe9e4, 0xf2d6de, 0x9fb0b8];
   const stoneM = hz(new T.MeshPhysicalMaterial({ roughness: .3, clearcoat: 1, clearcoatRoughness: .08 }), null, 'stone'); envMats.push(stoneM);
-  const big = [...[...Array(9)].map(() => [rnd(-29.3, -22.8), rnd(-7.3, 7.3), .5, rnd(.3, .85)]), ...[...Array(3)].map(() => [...inC(1.3), .3, rnd(.18, .35)])];
-  const PN = 300, stones = new T.InstancedMesh(stoneG, stoneM, big.length), pebs = new T.InstancedMesh(new T.IcosahedronGeometry(1, 2), stoneM, PN);
+  const big = [...[...Array(9)].map(() => [rnd(-29.3, -22.8), rnd(-7.3, 7.3), .5, rnd(.3, .85)]), ...[...Array(3)].map(() => [...inC(1.3), .3, rnd(.18, .35)]), ...[...Array(4)].map(() => [rnd(bx0 + .4, bx1 - .3), rnd(bz0 + .5, bz1 - .5), by0, rnd(.2, .42)])];
+  const PN = 340, stones = new T.InstancedMesh(stoneG, stoneM, big.length), pebs = new T.InstancedMesh(new T.IcosahedronGeometry(1, 2), stoneM, PN);
   big.forEach(([x, z, y, s], i) => { o.position.set(x, y, z); o.rotation.set(0, rnd(0, 6.3), 0); o.scale.set(s * rnd(.8, 1.3), s, s * rnd(.8, 1.2)); o.updateMatrix(); stones.setMatrixAt(i, o.matrix); stones.setColorAt(i, cc.setHex(SC[i % SC.length])); });
   for (let i = 0; i < PN; i++) {
-    const a = i < 250, [x, z] = a ? [rnd(-29.6, -22.4), rnd(-7.6, 7.6)] : inC(), s = rnd(.03, .1);
-    o.position.set(x, a ? .5 : .32, z); o.rotation.set(0, rnd(0, 6.3), 0); o.scale.set(s * rnd(1, 1.6), s * .6, s); o.updateMatrix();
+    const a = i < 250, hb = i >= 300, [x, z] = a ? [rnd(-29.6, -22.4), rnd(-7.6, 7.6)] : hb ? [rnd(bx0 + .1, bx1 - .1), rnd(bz0 + .1, bz1 - .1)] : inC(), s = rnd(.03, .1);
+    o.position.set(x, a ? .5 : hb ? by0 : .32, z); o.rotation.set(0, rnd(0, 6.3), 0); o.scale.set(s * rnd(1, 1.6), s * .6, s); o.updateMatrix();
     pebs.setMatrixAt(i, o.matrix); pebs.setColorAt(i, cc.setHex(SC[i % SC.length]).multiplyScalar(rnd(.85, 1.05)));
   }
   home.add(stones, pebs);
   // poissons : un corps fuselé (affiné vers la queue, le dos bombé) et des nageoires translucides à rayons, qui ondulent ensemble
   // depuis le milieu du corps ; sept espèces (silhouette, robe), dos plus foncé, ventre nacré, écailles, opercule, vernis et
   // reflets irisés. Le battement est calculé dans le shader, d'après une phase par poisson
-  const NF = 34, NA = 27;
+  const NF = 40, NA = 27, NC = 34;   // grand bac, colonne, hublot
   const SWAY = 'float sway(float x, float ph){ float d = max(.1 - x, 0.); return sin(ph - x*4.)*.1*d*d; }\n';
   const phA = new T.InstancedBufferAttribute(new Float32Array(NF), 1), patA = new T.InstancedBufferAttribute(new Float32Array(NF), 1);
   phA.setUsage(T.DynamicDrawUsage);
@@ -407,8 +473,9 @@ diffuseColor.a = (.85 - .5*vFa.x)*(1. - .3*fd*(1. - smoothstep(.3, .9, abs(sin(v
   // espèces : couleur, motif (0 bandes blanches, 1 raie néon, 2 points, 3 uni, 4 rayures noires, 5 deux tons), longueur, hauteur, épaisseur
   const SP = [[0xff7a12, 0, 1, 1, 1.05], [0xffd21a, 3, .95, 1.4, .65], [0x1f6dff, 1, 1.25, .7, .85], [0xff6fae, 2, 1, 1.05, 1], [0x3fe0b0, 3, 1.05, .9, .9], [0xf0f4ff, 4, .82, 1.8, .7], [0x8a4dff, 5, 1, 1, 1]];
   const A = [new T.Vector3(-29.4, 1, -7.5), new T.Vector3(-22.8, H - 1.2, 7.5)], C = [new T.Vector3(CX - 1.1, 1, CZ - 1.1), new T.Vector3(CX + 1.1, H - 1.2, CZ + 1.1)];
+  const P = [new T.Vector3(bx0 + .35, by0 + .5, bz0 + .45), new T.Vector3(bx1 - .3, by1 - .5, bz1 - .45)];
   const pick = (v, b) => v.set(rnd(b[0].x, b[1].x), rnd(b[0].y, b[1].y), rnd(b[0].z, b[1].z));
-  const fish = [...Array(NF)].map((_, i) => { const b = i < NA ? A : C, sp = SP[i % SP.length]; cc.setHex(sp[0]); fishB.setColorAt(i, cc); fishF.setColorAt(i, cc); patA.array[i] = sp[1]; return { b, k: sp, p: pick(new T.Vector3(), b), v: new T.Vector3(), g: pick(new T.Vector3(), b), s: rnd(.5, 1.1) * (i < NA ? 1 : .7), ph: rnd(0, 6) }; });
+  const fish = [...Array(NF)].map((_, i) => { const b = i < NA ? A : i < NC ? C : P, sp = SP[i % SP.length]; cc.setHex(sp[0]); fishB.setColorAt(i, cc); fishF.setColorAt(i, cc); patA.array[i] = sp[1]; return { b, k: sp, p: pick(new T.Vector3(), b), v: new T.Vector3(), g: pick(new T.Vector3(), b), s: rnd(.5, 1.1) * (i < NA ? 1 : .7), ph: rnd(0, 6) }; });
   // des yeux (iris doré + pupille brillante) : de près, un poisson sans regard n'est qu'un ovale ; restés ronds quelle que soit la silhouette
   const eyeG = new T.SphereGeometry(1, 16, 10), eyeW = new T.InstancedMesh(eyeG, hz(new T.MeshStandardMaterial({ color: 0xfff0c8, roughness: .25 }), null, 'eye'), NF * 2), eyeP = new T.InstancedMesh(eyeG, hz(new T.MeshStandardMaterial({ color: 0x0b1f3a, roughness: .05 }), null, 'eye'), NF * 2);
   const em = new T.Matrix4(), es = new T.Vector3();
@@ -419,7 +486,7 @@ diffuseColor.a = (.85 - .5*vFa.x)*(1. - .3*fd*(1. - smoothstep(.3, .9, abs(sin(v
     boost = Math.max(0, boost - dt);
     fish.forEach((f, i) => {
       if (f.p.distanceTo(f.g) < .6) pick(f.g, f.b);
-      tv.copy(f.g).sub(f.p).normalize().multiplyScalar((1.1 + boost * 3) * (f.b === C ? .5 : 1));
+      tv.copy(f.g).sub(f.p).normalize().multiplyScalar((1.1 + boost * 3) * (f.b === A ? 1 : .5));
       f.v.lerp(tv, 1 - Math.exp(-dt * 1.5)); f.p.addScaledVector(f.v, dt).clamp(f.b[0], f.b[1]);
       f.ph += dt * (6 + boost * 10 + f.v.length() * 3);
       const sp = f.v.length() || 1, [, , sx, sy, sz] = f.k;
@@ -433,7 +500,7 @@ diffuseColor.a = (.85 - .5*vFa.x)*(1. - .3*fd*(1. - smoothstep(.3, .9, abs(sin(v
     fishB.instanceMatrix.needsUpdate = fishF.instanceMatrix.needsUpdate = eyeW.instanceMatrix.needsUpdate = eyeP.instanceMatrix.needsUpdate = phA.needsUpdate = true;
   });
   // rayons de lumière : des voiles qui tombent de la surface, tournés vers l'œil autour de la verticale, additifs, qui palpitent
-  const rays = [...[...Array(7)].map((_, i) => [rnd(-29.2, -23.2), .5 + TH, -6.6 + i * 2.2 + rnd(-.4, .4), rnd(.5, 1.1), TH, .12]), [CX - .5, CH + .3, CZ + .2, .42, CH, .03], [CX + .6, CH + .3, CZ - .3, .32, CH, .03]];
+  const rays = [...[...Array(7)].map((_, i) => [rnd(-29.2, -23.2), .5 + TH, -6.6 + i * 2.2 + rnd(-.4, .4), rnd(.5, 1.1), TH, .12]), [CX - .5, CH + .3, CZ + .2, .42, CH, .03], [CX + .6, CH + .3, CZ - .3, .32, CH, .03], [bx0 + .9, by1, hzm - 1.1, .45, by1 - by0, .04], [bx0 + 1.2, by1, hzm + .9, .35, by1 - by0, .04]];
   const rgeo = new T.BufferGeometry(), rpos = [], rpar = [], rsl = [], ridx = [];
   rays.forEach(([x, y, z, w, h, sl], i) => { [[-1, 0], [1, 0], [-1, 1], [1, 1]].forEach(([sd, v]) => { rpos.push(x, y, z); rpar.push(sd, v, w, h); rsl.push(sl); }); const q = i * 4; ridx.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); });
   rgeo.setAttribute('position', new T.Float32BufferAttribute(rpos, 3)); rgeo.setAttribute('aP', new T.Float32BufferAttribute(rpar, 4)); rgeo.setAttribute('aD', new T.Float32BufferAttribute(rsl, 1)); rgeo.setIndex(ridx);
@@ -456,10 +523,10 @@ void main(){
   const rayMesh = new T.Mesh(rgeo, rayM); rayMesh.frustumCulled = false; rayMesh.renderOrder = -1; home.add(rayMesh);
   // bulles des filets (sphères irisées : liseré, reflet, transparentes au centre) et poussières de lumière qui dérivent
   const NBP = 140, NP = NBP + 300, bp = new Float32Array(NP * 3), bsz = new Float32Array(NP), bk = new Float32Array(NP);
-  const bsrc = [[-28, -5], [-25, 3], [-27, 6.5], [-24, -2], [-29, 1], [CX, CZ]];
-  const resetB = (i, y) => { const s = bsrc[i % 6]; bp[i * 3] = s[0] + rnd(-.15, .15); bp[i * 3 + 1] = y; bp[i * 3 + 2] = s[1] + rnd(-.15, .15); };
+  const bsrc = [[-28, -5, .6, 7.1], [-25, 3, .6, 7.1], [-27, 6.5, .6, 7.1], [-24, -2, .6, 7.1], [-29, 1, .6, 7.1], [CX, CZ, .6, 7.5], [bx1 - .5, hzm + .8, by0 + .1, by1 - .3]];   // x, z, départ, surface
+  const resetB = (i, y) => { const s = bsrc[i % bsrc.length]; bp[i * 3] = s[0] + rnd(-.15, .15); bp[i * 3 + 1] = y ?? s[2]; bp[i * 3 + 2] = s[1] + rnd(-.15, .15); };
   for (let i = 0; i < NP; i++) {
-    if (i < NBP) { resetB(i, rnd(.6, H - 1)); bsz[i] = rnd(.04, .13); continue; }
+    if (i < NBP) { const b = bsrc[i % bsrc.length]; resetB(i, rnd(b[2], b[3])); bsz[i] = rnd(.04, .13); continue; }
     const a = i < NBP + 250, [x, z] = a ? [rnd(-29.6, -22.4), rnd(-7.6, 7.6)] : inC(1.3);
     bp.set([x, a ? rnd(.9, TH) : rnd(.7, CH - .2), z], i * 3); bsz[i] = rnd(.012, .035); bk[i] = 1;
   }
@@ -485,10 +552,10 @@ void main(){
  gl_FragColor = vec4(mix(vec3(.8,1.,1.), ir, .4)*rim + hl, (rim*.85 + hl + .06)*vA); }` });
   const bpts = new T.Points(bgeo, ptM); bpts.frustumCulled = false; bpts.renderOrder = -1; home.add(bpts);
   ups.push((dt, t) => {
-    for (let i = 0; i < NBP; i++) { bp[i * 3 + 1] += dt * (.9 + (i % 7) * .22); bp[i * 3] += Math.sin(t * 3 + i) * dt * .15; if (bp[i * 3 + 1] > (i % 6 === 5 ? 7.5 : 7.1)) resetB(i, .6); }
+    for (let i = 0; i < NBP; i++) { bp[i * 3 + 1] += dt * (.9 + (i % 7) * .22); bp[i * 3] += Math.sin(t * 3 + i) * dt * .15; if (bp[i * 3 + 1] > bsrc[i % bsrc.length][3]) resetB(i); }
     bgeo.attributes.position.needsUpdate = true; renderer.getDrawingBufferSize(v2); ptM.uniforms.ps.value = v2.y / 2;
   });
-  [glassA, glassC].forEach(g => hits.push({ obj: g, fn: r => { boost = 2.5; K.burst(r.point, .8); K.sfx(.6); } }));
+  [glassA, glassC, glassP].forEach(g => hits.push({ obj: g, fn: r => { boost = 2.5; K.burst(r.point, .8); K.sfx(.6); } }));
 
   // --- bassin surélevé, eau turquoise et reflets
   // des trains de vagues croisés et des rides qui partent d'un bouillonnement au centre (pente calculée, pas d'approximation
@@ -504,8 +571,8 @@ void main(){ vec3 v = normalize(cameraPosition - vW); vec2 p = vL.xz; float rr =
  vec3 n = normalize(vec3(-g.x, 1., -g.y)); float nv = clamp(dot(n, v), 0., 1.), fr = .03 + .97*pow(1. - nv, 5.);
  vec2 q = p - v.xz/max(v.y, .25)*.55 + n.xz*.6;
  vec2 s = q/.16, id = floor(s), f = fract(s); float gd = min(min(f.x, 1. - f.x), min(f.y, 1. - f.y)), aw = fwidth(s.x) + fwidth(s.y), hs = h21(id);
- vec3 c = mix(vec3(.05,.5,.72), vec3(.25,.8,.92), hs); c = mix(c, vec3(.85,.97,1.), step(.9, hs));
- c = mix(c, vec3(.72,.88,.93), (1. - smoothstep(.04, .04 + aw, gd))*(1. - smoothstep(.25, .7, aw)));   // joints, fondus quand ils passent sous le pixel
+ vec3 c = mix(vec3(.56,.85,.9), vec3(.74,.94,.97), hs); c = mix(c, vec3(.92,.99,1.), step(.85, hs));   // vasque blanche, eau claire
+ c = mix(c, vec3(.84,.95,.97), (1. - smoothstep(.04, .04 + aw, gd))*(1. - smoothstep(.25, .7, aw)));   // joints, fondus quand ils passent sous le pixel
  float e = smoothstep(0., .7, 4.5 - length(q));
  c *= mix(.55, 1., e)*vec3(.7,.95,1.);
  vec2 cq = q*1.6; vec3 ca = vec3(cauw(cq + .03, t*1.2, .22), cauw(cq, t*1.2, .22), cauw(cq - .03, t*1.2, .22));
@@ -537,27 +604,74 @@ void main(){ vec3 v = normalize(cameraPosition - vW); vec2 p = vL.xz; float rr =
   const ribG = new T.BufferGeometry(); ribG.setAttribute('position', new T.Float32BufferAttribute(rib, 3)); ribG.setIndex(idx); ribG.computeVertexNormals();
   const ribM = gloss(); ribM.side = T.DoubleSide; add(ribG, ribM);
   add(new T.TubeGeometry(new T.CatmullRomCurve3(top), 96, .07, 8), white);
+  {
+    add(new T.CylinderGeometry(AR, AR, H, 96, 1, true, Math.PI / 2 - AA[1], AA[1] - AA[0]), wallM, STX, H / 2, STZ);
+    add(new T.PlaneGeometry(W2 - AX, H), wallM, (W2 + AX) / 2, H / 2, AZ);
+  }
 
   // --- suspensions en anneaux lumineux, accrochées au plafond
-  const cableM = new T.MeshBasicMaterial({ color: 0xc0d0d8 });
-  [[1, 1, [[3.2, 6.6, 0xffffff, .12, 0], [2.4, 6, 0x29b6ff, -.18, .1], [1.6, 5.4, 0xffffff, .2, -.15]]], [PX, PZ, [[2.2, 5.4, 0x29b6ff, .15, .1], [1.5, 4.8, 0xffffff, -.1, .2]]]].forEach(([x, z, rings], k) => {
+  const cableM = new T.MeshBasicMaterial({ color: 0x1b2227 }), roseG = new T.CylinderGeometry(.09, .09, .05, 16);
+  const bandM = { b: blue, w: gloss(0xf4fbfc, .14) }, ledM2 = { b: new T.MeshBasicMaterial({ color: 0x9ff6ff }), w: new T.MeshBasicMaterial({ color: 0xffffff }) };
+  [[8.5, 1.5, [[3.4, 6.7, 'w', .1, 0], [2.6, 6.15, 'b', -.16, .1], [1.7, 5.6, 'w', .2, -.14]]], [PX, PZ, [[2.4, 5.5, 'b', .15, .1], [1.6, 4.9, 'w', -.1, .2]]],
+    [15.6, 4.3, [[1.45, 5.1, 'b', .14, -.2], [1.02, 4.5, 'b', -.22, .1], [.7, 4, 'w', .12, .25]]]].forEach(([x, z, rings], k) => {
     const g = new T.Group(); g.position.set(x, 0, z); home.add(g);
     rings.forEach(([r, y, c, tx, tz]) => {
       const ring = new T.Group(); ring.position.y = y; ring.rotation.set(Math.PI / 2 + tx, 0, tz); g.add(ring); ring.updateMatrix();
-      ring.add(new T.Mesh(new T.TorusGeometry(r, .07, 10, 96), new T.MeshBasicMaterial({ color: c })), new T.Mesh(new T.TorusGeometry(r, .2, 8, 64), new T.MeshBasicMaterial({ color: c, transparent: true, opacity: .16, depthWrite: false, blending: T.AdditiveBlending })));
-      for (let j = 0; j < 3; j++) { const p = new T.Vector3(Math.cos(j * 2.094) * r, Math.sin(j * 2.094) * r, 0).applyMatrix4(ring.matrix); stick(p, new T.Vector3(p.x, H, p.z), .012, cableM, g); }
+      const band = new T.Mesh(new T.CylinderGeometry(r, r, .17, 128, 1, true).rotateX(Math.PI / 2), bandM[c]); band.material.side = T.DoubleSide;
+      ring.add(band, new T.Mesh(new T.TorusGeometry(r - .015, .028, 6, 128).translate(0, 0, .08), ledM2[c]),
+        new T.Mesh(new T.TorusGeometry(r, .2, 8, 64), new T.MeshBasicMaterial({ color: c === 'b' ? 0x29b6ff : 0xffffff, transparent: true, opacity: .12, depthWrite: false, blending: T.AdditiveBlending })));
+      for (let j = 0; j < 3; j++) { const p = new T.Vector3(Math.cos(j * 2.094 + k) * r, Math.sin(j * 2.094 + k) * r, 0).applyMatrix4(ring.matrix); stick(p, new T.Vector3(p.x, H, p.z), .01, cableM, g); add(roseG, cableM, p.x, H - .025, p.z, g); }
     });
-    ups.push(dt => { g.rotation.y += dt * (k ? -.05 : .04); });
+    ups.push(dt => { g.rotation.y += dt * (k % 2 ? -.05 : .04); });
   });
   const l1 = new T.PointLight(0x7fe9ff, .8, 26); l1.position.set(-17, 4, 0);
   const l2 = new T.PointLight(0xffffff, .35, 34); l2.position.set(2, 6.2, 2); home.add(l1, l2);
 
-  // --- table basse sculptée
   // un grain fin en relief, pour le cuir de la chaise et le plastique du boîtier
   const grain = canvasTex(256, 256, (g, w, h) => { g.fillStyle = '#808080'; g.fillRect(0, 0, w, h); for (let i = 0; i < 2600; i++) { const v = 96 + Math.random() * 64 | 0; g.fillStyle = `rgba(${v},${v},${v},.55)`; g.beginPath(); g.arc(Math.random() * w, Math.random() * h, 1 + Math.random() * 2.2, 0, 7); g.fill(); } });
   grain.wrapS = grain.wrapT = T.RepeatWrapping; grain.repeat.set(5, 5);
-  add(new T.CylinderGeometry(1.7, 1.7, .1, 48), white, -4, .64, TZ);
-  add(new T.LatheGeometry([[0, 0], [1.1, 0], [1.05, .06], [.32, .3], [.26, .36], [.55, .6], [0, .6]].map(([x, y]) => new T.Vector2(x, y)), 48), white, -4, 0, TZ);
+
+  // --- canapés en arc, bas et profonds : coussins gonflés en tissu blanc à peine teinté d'eau, un coussin aqua sur trois
+  // pavé aux arêtes arrondies de rayon r (les facettes se resserrent dans l'arrondi) ; puff bombe le dessus
+  const soft = (w, h, d, r, puff = 0) => {
+    const n = 7, g = new T.BoxGeometry(1, 1, 1, n, n, n), q = g.attributes.position, nm = g.attributes.normal, v = new T.Vector3(), e = .5 / n;
+    r = Math.min(r, w / 2, h / 2, d / 2); const bx = w / 2 - r, by = h / 2 - r, bz = d / 2 - r;
+    for (let i = 0; i < q.count; i++) {
+      v.fromBufferAttribute(q, i); const sx = Math.sign(v.x), sy = Math.sign(v.y), sz = Math.sign(v.z), u = v.x * 2, k = v.z * 2;
+      v.set(v.x - sx * e, v.y - sy * e, v.z - sz * e).normalize(); nm.setXYZ(i, v.x, v.y, v.z);
+      q.setXYZ(i, bx * sx + v.x * r, by * sy + v.y * r + (sy > 0 ? puff * (1 - u * u) * (1 - k * k) : 0), bz * sz + v.z * r);
+    }
+    return g;
+  };
+  const clothM = gloss(0xe4eef0, .8), pillowM = gloss(0x8fd8e4, .75), plinthM = gloss(0xc9dade, .25);
+  SOFA.forEach(([cx, cz, R, n]) => {
+    const parts = [[], [], []], w = n / (R - .55);
+    for (let i = 0; i < n; i++) {
+      const a = ((i + .5) / n - .5) * w, c = Math.cos(a), sn = Math.sin(a);
+      const M = new T.Matrix4().makeRotationY(Math.atan2(-c, -sn)).setPosition(cx + c * R, 0, cz + sn * R);   // repère du module : +z vers l'avant
+      const part = (k, g, x, y, z, rx = 0, rz = 0) => { o.position.set(x, y, z); o.rotation.set(rx, 0, rz); o.scale.setScalar(1); o.updateMatrix(); parts[k].push(g.applyMatrix4(o.matrix).applyMatrix4(M)); };
+      part(2, soft(1, .14, .9, .05), 0, .07, .52);   // socle en retrait
+      part(0, soft(1.03, .28, 1.04, .11, .05), 0, .29, .57);   // assise
+      part(0, soft(1.09, .68, .3, .14, .03), 0, .75, .2, -.2);   // dossier
+      part(i % 3 === 1 ? 1 : 0, soft(.6, .54, .17, .08, .02), i % 2 ? .13 : -.13, .7, .46, -.42, i % 2 ? .1 : -.08);   // coussin posé contre le dossier
+      if (i === 0 || i === n - 1) part(0, soft(.3, .62, 1.06, .14), (i ? 1 : -1) * .62, .38, .55);   // accoudoir rond
+    }
+    [clothM, pillowM, plinthM].forEach((m, k) => { if (parts[k].length) add(mergeG(parts[k], ['position', 'normal']), m); });
+  });
+  // tables basses : un pied qui se vrille d'un quart de tour, plateau ovale laqué, chant de verre aqua
+  const twist = new T.LatheGeometry([[0, 0], [.95, 0], [.98, .03], [.8, .1], [.44, .2], [.3, .28], [.36, .35], [.62, .41], [.7, .44], [0, .44]].map(([r, y]) => new T.Vector2(r, y)), 72);
+  { const q = twist.attributes.position; for (let i = 0; i < q.count; i++) { const y = q.getY(i), a = y * 3.6, x = q.getX(i), z = q.getZ(i) * .42; q.setXYZ(i, x * Math.cos(a) - z * Math.sin(a), y, x * Math.sin(a) + z * Math.cos(a)); } twist.computeVertexNormals(); }
+  const topG = new T.CylinderGeometry(1, 1, .05, 72).scale(.9, 1, 1.45), edgeG = new T.TorusGeometry(1, .03, 8, 96).rotateX(Math.PI / 2).scale(.9, 1, 1.45), edgeM = gloss(0x7fdbe8, .08);
+  TB.forEach(([x, z]) => { add(twist, white, x, 0, z); add(topG, white, x, .465, z); add(edgeG, edgeM, x, .465, z); });
+  // une petite télé ronde sur la table du grand canapé : un aquarium à l'écran
+  const tvTex = canvasTex(256, 128, (g, w, h) => {   // puissance de 2 : pas de redimensionnement en WebGL 1
+    const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#8ff6ff'); gr.addColorStop(1, '#0a78c0'); g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(70,200,90,.9)'; for (let i = 0; i < 16; i++) g.fillRect(rnd(0, w), h - rnd(30, 80), 5, 90);
+    for (let i = 0; i < 10; i++) { g.fillStyle = ['#ff8a2a', '#ffd21a', '#ff6fae', '#3fe0b0', '#ffffff'][i % 5]; g.beginPath(); g.ellipse(rnd(20, w - 20), rnd(18, h - 40), rnd(9, 16), rnd(5, 9), 0, 0, 7); g.fill(); }
+  });
+  const telly = new T.Group(); telly.position.set(TB[0][0] - .2, .49, TB[0][1] - .55); telly.rotation.y = -2.05; home.add(telly);
+  add(soft(.56, .42, .34, .1), white, 0, .21, 0, telly);
+  add(new T.PlaneGeometry(.42, .29), new T.MeshBasicMaterial({ map: tvTex }), 0, .23, .171, telly);
 
   // --- l'ordinateur rétro sur un bureau à hauteur des yeux : boîtier beige, écran cathodique bombé, clavier, souris-aquarium.
   // Cotes réelles en mètres, le tout agrandi comme le reste du mobilier ; l'avant regarde -z, donc la droite de celui qui
@@ -896,7 +1010,7 @@ void main(){ vec2 c = vU - .5, uv = .5 + c*(1. + .03*dot(c, c));
     add(mergeG(canes, ['position', 'normal']), caneM, 0, 0, 0, p); add(mergeG(fr, ['position', 'normal', 'uv']), arcM, 0, 0, 0, p);
   }
   PL.forEach(([x, z, s, k]) => [plant, strelitzia, areca][k](x, z, s));
-  plant(-4, TZ, .35, .69);
+  plant(TB[1][0] + .35, TB[1][1] + .6, .3, .49);   // sur la table du canapé face au grand bac
   plant(DX + 1.2, D2 - .36, .19, DT);   // sur le bureau, à gauche de l'ordinateur
 
   // --- bulles de verre qui flottent dans le salon (certaines en contiennent d'autres), quatre petites autour de l'ordinateur ; un clic les éclate
@@ -927,7 +1041,11 @@ void main(){ vec2 c = vU - .5, uv = .5 + c*(1. + .03*dot(c, c));
 
   // --- collisions : on reste dans le salon sauf par la porte ; dehors on contourne la maison ou on la survole (l'immeuble est dans city.js)
   const inRect = (x, z, m) => Math.hypot(Math.max(Math.abs(x) - (W2 - R), 0), Math.max(Math.abs(z) - (D2 - R), 0)) < R - m;
-  const obst = [[PX, PZ, 6.1], [CX, CZ, 2.7], [CHX, CHZ, 1.1], [DX - .8, D2 - .7, 1.3], [DX + .8, D2 - .7, 1.3], [-4, TZ, 2.1], ...PL.map(([x, z, s]) => [x, z, .75 * s])];
+  const obst = [[PX, PZ, 6.1], [CX, CZ, 2.7], [CHX, CHZ, 1.1], [DX - .8, D2 - .7, 1.3], [DX + .8, D2 - .7, 1.3], ...PL.map(([x, z, s]) => [x, z, .75 * s]),
+    ...TB.map(([x, z]) => [x, z, 1.55]), ...SOFA.flatMap(f => arcPts(f).map(([x, z]) => [x, z, .8])),
+    ...[5, 6.6, 8.2, 9.8, 11.3].map(z => [HF + 1.6, z, 1.75]), [HF + 1.55, HW[0] - 1.6, 2.5],   // tables, canapés, pan au hublot
+    ...Array.from({ length: 18 }, (_, i) => { const a = AA[0] + (AA[1] - AA[0]) * i / 17; return [STX + Math.cos(a) * AR, STZ + Math.sin(a) * AR, .6]; }),
+    ...Array.from({ length: 8 }, (_, i) => [AX + (W2 - AX) * i / 7, AZ, .6])];   // niche de l'escalier
   // l'escalier se monte : dans l'anneau des marches on suit la spirale (sk : la marche sous les pieds, en continu). On n'y entre et
   // on n'en sort que par le bas, la rampe et le noyau retiennent ailleurs ; sur la dernière marche, la tête passe dans le dôme
   const SD = Math.PI / 8, SA = Math.PI * .75, sm = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
@@ -992,7 +1110,7 @@ void main(){ vec2 c = vU - .5, uv = .5 + c*(1. + .03*dot(c, c));
   return {
     reflect, through, capture, inside, inTank, collide, offStairs, at, pc: pcApi, group: home, kit: { merge: mergeG, rrp, plant, gloss },
     update(dt, t) { U.value = t; ups.forEach(f => f(dt, t)); },
-    spots: { tank: [at(-27.5, 3.9, -6), at(-25.5, 3.4, -1), at(-20.5, 2.3, 2.5), at(-13.5, 1.7, 7)], tankLook: at(-27, 3.6, 6), roomLook: at(6, 2.6, -5),
+    spots: { tank: [at(-27.5, 3.9, -6), at(-25.5, 3.4, -1), at(-19.5, 2.3, 1.5), at(2, 1.7, -3)], tankLook: at(-27, 3.6, 6), roomLook: at(18, 2.5, 1.5),
       doorIn: at(0, 1.7, -10), doorOut: at(0, 1.7, -19), terrace: at(0, 3.2, -27), inRoom: at(-4, 1.7, 1), desk: at(-4, 1.5, D2 - .6) }
   };
 };
