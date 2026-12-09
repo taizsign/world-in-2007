@@ -977,7 +977,7 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
     if (!pov && walking !== hintWalk) { hintWalk = walking; hint.innerHTML = walking ? WALK : FLY; }
     for (const f of ups) f(dt);
     TU.value = t; house.update(dt, t); city.update(dt, t);
-    grassFollow(); mirror(); house.reflect(cam, [water, city.town]); house.through(cam, [city.town]);
+    grassFollow(); mirror(); house.reflect(cam, [water, city.town], Q > 1); house.through(cam, [city.town]);
     draw(); hookShadow();
     if (pov) syncPC();
     if (isIn || tank) flare.style.opacity = 0; else lens();
