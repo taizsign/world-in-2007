@@ -671,7 +671,10 @@ void main(){ vec2 c = vU - .5, uv = .5 + c*(1. + .03*dot(c, c));
   const im = {};
   Promise.all([['wall', 'fond-ecran.jpg'], ['ffx', 'firefox.png'], ['shot', 'accueil.jpg']].map(([k, n]) => {
     const i = new Image(); i.src = 'img/' + n;
-    return i.decode().then(() => window.createImageBitmap ? createImageBitmap(i) : i).then(b => { im[k] = b; dirty = true; }, () => {});
+    return i.decode().then(() => window.createImageBitmap ? createImageBitmap(i) : i).then(b => {
+      // page ouverte en fichier (file://) : l'image marquerait le canevas comme étranger et WebGL refuserait tout l'écran (noir)
+      try { const t = document.createElement('canvas').getContext('2d'); t.drawImage(b, 0, 0, 1, 1); t.getImageData(0, 0, 1, 1); } catch (e) { return; }
+      im[k] = b; dirty = true; }, () => {});
   })).then(() => { [.1, .6, 2].forEach(e => { drawWin(e); stex.needsUpdate = true; renderer.initTexture(stex); }); drawPC(performance.now()); });
   if (document.fonts) document.fonts.ready.then(() => { dirty = true; });
   const rr = (x, y, w, h, r) => { sg.beginPath(); if (sg.roundRect) sg.roundRect(x, y, w, h, r); else sg.rect(x, y, w, h); };
