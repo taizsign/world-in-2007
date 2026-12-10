@@ -8,6 +8,8 @@ window.House = K => {
   // canapé face au grand bac
   const STX = 17, STZ = -.5, CX = 15.6, CZ = -7, PX = 7.5, PZ = -8.4;   // escalier, colonne-aquarium, bassin
   const AR = 4.5, AA = [-85 * Math.PI / 180, 56 * Math.PI / 180], AZ = STZ + AR * Math.sin(AA[0]), AX = STX + AR * Math.cos(AA[0]);   // niche de l'escalier : rayon, arc, retour
+  const F2 = H + .95, H2 = 4.2, HR = 3.3;   // l'étage : son plancher (dessus de la dalle), sa hauteur sous plafond ; rayon de la cage d'escalier
+  const NS = 20, RS = F2 / NS, SD = Math.PI / 8, SA = Math.PI * .75, KT = NS - .5;   // escalier : marches, hauteur d'une marche, pas angulaire, départ ; KT : bord du palier
   const DX = -4.15, DZ = D2 - .82, DT = .85, CHX = -2.3, CHZ = 12.2;   // bureau (centre, hauteur du plateau), chaise
   const HF = 18.9, HW = [5.9, 10.1, 1.7, 5.6], HB = [19.45, 21.3, 1.1, 6.2, 5.3, 10.7];   // pan au hublot : façade, vitre (z, y), bac (x, y, z)
   const SOFA = [[11, 8, 7.3, 6], [-19.6, -.3, 7.6, 6]];   // canapés en arc : centre de l'arc (qu'ils regardent), rayon du dossier, modules
@@ -47,7 +49,7 @@ float sunp(vec3 p){ vec3 L = vec3(.221, .643, -.734); float d = (-${n3(D2)} - p.
   if (max(max(abs(bq.x) - ${n3(W2)}, abs(bq.z) - ${n3(D2)}), max(-bq.y, bq.y - ${n3(H)})) < .05) reflectVec = normalize(bq + rd*max(min(min(bt.x, bt.y), bt.z), 0.) - vec3(0., 3.2, 0.)); }`);
   console.assert(BOX !== T.ShaderChunk.envmap_physical_pars_fragment, 'reflets en boîte : morceau de three introuvable');
   const boxed = s => { s.fragmentShader = s.fragmentShader.replace('#include <envmap_physical_pars_fragment>', BOX); };
-  const INDOOR = `{ vec3 lq = vW - vec3(${n3(X)}, ${n3(Y)}, ${n3(Z)}); float inr = step(sdRoom(lq.xz), -.05)*step(lq.y, ${n3(H - .05)});
+  const INDOOR = `{ vec3 lq = vW - vec3(${n3(X)}, ${n3(Y)}, ${n3(Z)}); float inr = step(sdRoom(lq.xz), -.05)*step(lq.y, ${n3(F2 + H2 - .05)});
  reflectedLight.directDiffuse *= mix(1., .35, inr); reflectedLight.indirectDiffuse *= mix(1., .88, inr); }`;
   const neutral = m => { m.onBeforeCompile = s => {
     s.vertexShader = 'varying vec3 vW;\n' + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvW = (modelMatrix * vec4(transformed, 1.)).xyz;');
@@ -66,6 +68,7 @@ float sunp(vec3 p){ vec3 L = vec3(.221, .643, -.734); float d = (-${n3(D2)} - p.
   + texture2DProj(texC, vRC + o*vec4(-1.5, -.5, 0., 0.)).rgb + texture2DProj(texC, vRC + o*vec4(.5, -1.5, 0., 0.)).rgb)*.16;
  float ed = -sdRoom(lp.xz);
  outgoingLight = mix(outgoingLight, r*vec3(.86,.98,1.), (.26 + .45*pow(1. - abs(v.y), 3.))*smoothstep(0., max(.1, fwidth(ed)*7.), ed)); }
+outgoingLight += cz;
 #include <output_fragment>` : '#include <output_fragment>')
         // ombre douce au pied des murs et sur le pourtour du plafond ; l'ombre du bureau sur le mur
         .replace('#include <color_fragment>', `#include <color_fragment>
@@ -83,12 +86,13 @@ diffuseColor.rgb *= 1. - .3*step(lp.y, ${n3(DT - .08)})*(1. - smoothstep(0., .4,
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
 reflectedLight.directDiffuse *= .3; reflectedLight.indirectDiffuse *= .9; reflectedLight.indirectSpecular *= mix(1., ${mode ? '2.5' : '1.8'}, inr);
 ` + NEU)
-        // reflets d'eau dansants sur tous les murs et le plafond, plus vifs en haut et près de l'eau (grand bac, bassin, colonne,
-        // hublot) ; jour du puits de lumière au plafond
+        // reflets d'eau dansants sur tous les murs et sur tout le plafond (posés sur son reflet), plus vifs en haut et près de l'eau
+        // (grand bac, bassin, colonne, hublot) ; jour de la cage d'escalier au plafond
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 float wm = max(max((1. - smoothstep(0., 9., lp.x + ${n3(W2)}))*(1. - smoothstep(8., 12., abs(lp.z))), 1. - smoothstep(5., 11., length(lp.xz - vec2(${n3(PX)}, ${n3(PZ)})))), max(1. - smoothstep(2.5, 6., length(lp.xz - vec2(${n3(CX)}, ${n3(CZ)}))), 1. - smoothstep(2., 7., length(lp.xz - vec2(${n3(HF + 1)}, ${n3((HW[0] + HW[1]) / 2)})))));
 wm = max(wm, ${mode ? '.5' : '.25 + .4*smoothstep(2., 6.5, lp.y)'});
-{ vec2 cp = ${mode ? 'lp.xz' : 'vec2(lp.x + lp.z, lp.y)'}*.42; totalEmissiveRadiance += vec3(.55,.92,1.)*(cauw(cp, t, .3)*.6 + cauw(cp*1.7 + 3., t*1.3, .3)*.4)*.32*wm; }
+vec3 cz; { vec2 cp = ${mode ? 'lp.xz' : 'vec2(lp.x + lp.z, lp.y)'}*.42; cz = vec3(.55,.92,1.)*(cauw(cp, t, .3)*.6 + cauw(cp*1.7 + 3., t*1.3, .3)*.4)*${mode ? '.16' : '.32'}*wm; }
+${mode ? '' : 'totalEmissiveRadiance += cz;'}
 totalEmissiveRadiance += vec3(.9,.98,1.)*${mode ? '.3' : '.26*smoothstep(0., 7., lp.y)'}*${mode ? 'inr' : 'max(inr, 2.*alc)'}*(1. - smoothstep(3., ${mode ? '8.' : '9.'}, length(lp.xz - vec2(${n3(STX)}, ${n3(STZ)}))));`);
     };
     m.customProgramCacheKey = () => 'cau' + mode; m.extensions = { derivatives: true };   // fwidth en WebGL 1
@@ -99,11 +103,11 @@ totalEmissiveRadiance += vec3(.9,.98,1.)*${mode ? '.3' : '.26*smoothstep(0., 7.,
   const pane = new T.MeshStandardMaterial({ color: 0xd9fbff, transparent: true, opacity: .12, roughness: .03, metalness: .2, side: T.DoubleSide, depthWrite: false });
   envMats.push(pane);
 
-  // --- coque : sol, plafond, coins arrondis, murs droits, toit végétal
+  // --- coque : sol, plafond, coins arrondis, murs droits, dalle de l'étage
   // rectangle arrondi de demi-côtés w, d centré en (x, y), ajouté à un tracé
   const rrp = (s, x, y, w, d, r) => { s.moveTo(x - w + r, y - d); s.lineTo(x + w - r, y - d); s.absarc(x + w - r, y - d + r, r, -Math.PI / 2, 0); s.lineTo(x + w, y + d - r); s.absarc(x + w - r, y + d - r, r, 0, Math.PI / 2); s.lineTo(x - w + r, y + d); s.absarc(x - w + r, y + d - r, r, Math.PI / 2, Math.PI); s.lineTo(x - w, y - d + r); s.absarc(x - w + r, y - d + r, r, Math.PI, Math.PI * 1.5); return s; };
   const rrect = (w, d, r) => rrp(new T.Shape(), 0, 0, w, d, r);
-  const holed = (s, y) => { s.holes.push(new T.Path().absarc(STX, y, 3, 0, Math.PI * 2, true)); return s; };
+  const holed = (s, y) => { s.holes.push(new T.Path().absarc(STX, y, HR, 0, Math.PI * 2, true)); return s; };
   const cg = new T.ShapeGeometry(holed(rrect(W2, D2, R), STZ), 24); cg.rotateX(Math.PI / 2);
   const ceil = add(cg, ceilM, 0, H, 0);
   [[W2 - R, D2 - R, 0], [-(W2 - R), D2 - R, 1.5], [W2 - R, -(D2 - R), .5], [-(W2 - R), -(D2 - R), 1]].forEach(([x, z, a]) =>
@@ -113,10 +117,7 @@ totalEmissiveRadiance += vec3(.9,.98,1.)*${mode ? '.3' : '.26*smoothstep(0., 7.,
   // dalle du toit : son biseau du dessous reste au-dessus du plafond laqué (sinon il le cache), le dessus ne bouge pas (H + .95)
   const rg = new T.ExtrudeGeometry(holed(rrect(W2 + .4, D2 + .4, R + .4), -STZ), { depth: .43, bevelEnabled: true, bevelThickness: .25, bevelSize: .25, bevelSegments: 3, curveSegments: 24 });
   rg.rotateX(-Math.PI / 2); add(rg, white, 0, H + .27, 0);
-  const grass = new T.ShapeGeometry(holed(rrect(W2 - .8, D2 - .8, R - .8), -STZ), 24); grass.rotateX(-Math.PI / 2);
-  add(grass, new T.MeshStandardMaterial({ color: 0x5fd13f, roughness: .8 }), 0, H + .98, 0);
-  add(new T.CylinderGeometry(3, 3, 1.05, 40, 1, true), new T.MeshStandardMaterial({ color: 0xffffff, side: T.BackSide }), STX, H + .5, STZ);
-  add(new T.SphereGeometry(3.2, 40, 16, 0, Math.PI * 2, 0, Math.PI / 2), glassMat(0xd8fbff, .05), STX, H + 1, STZ);
+  add(new T.CylinderGeometry(HR, HR, F2 - H + .1, 48, 1, true), new T.MeshStandardMaterial({ color: 0xffffff, side: T.BackSide }), STX, (H + F2 + .1) / 2, STZ);   // la cage dans la dalle
   // gorge en quart de rond tout autour : le plafond descend dans les murs sans arête, comme une coque d'un seul tenant
   {
     const CR = 1.3, J = 8, ring = [], pos = [], nor = [], idx = [], a = W2 - R, b = D2 - R;
@@ -189,18 +190,22 @@ void main(){ vec2 p = vL.xz; vec3 v = normalize(cameraPosition - vW);
   function reflect(cam, hide, high = true) {
     cam.updateMatrixWorld();
     cp.setFromMatrixPosition(cam.matrixWorld);
-    const fy = Y + .01, near = Math.abs(cp.x - X) < W2 + 14 && Math.abs(cp.z - Z) < D2 + 14 && cp.y > fy && cp.y < Y + H + 4, up = near && high && cp.y < Y + H - .3;
+    const inH = inRect(cp.x - X, cp.z - Z, 0), far2 = sR(cp) > HR + 3, hd = hide.concat(fu2);
+    const fy = Y + .01, near = Math.abs(cp.x - X) < W2 + 14 && Math.abs(cp.z - Z) < D2 + 14 && cp.y > fy && cp.y < Y + H + 4 && !(inH && cp.y > Y + H), up = near && high && cp.y < Y + H - .3;
     floorM.uniforms.k.value = RC.kC.value = 0;   // pendant les rendus miroirs, sol, bassin et plafond ne lisent pas leur propre reflet
     if (near) {
       renderer.getDrawingBufferSize(v2); v2.set(Math.max(2, v2.x >> 1), Math.max(2, v2.y >> 1));
       floorM.uniforms.px.value.set(1 / v2.x, 1 / v2.y); RC.pxC.value.set(1 / v2.x, 1 / v2.y);
       rot.extractRotation(cam.matrixWorld);
       const gm = glassA.material; glassA.material = glassAM;   // la vue depuis l'eau n'a pas de sens dans le reflet
-      pass(cam, fy, 1, rt, vcam, rvp, texM, floor, hide);
-      if (up) pass(cam, Y + H, -1, rtC, vcamC, rvpC, RC.texMC.value, ceil, hide);
+      pass(cam, fy, 1, rt, vcam, rvp, texM, floor, hd);
+      if (up) pass(cam, Y + H, -1, rtC, vcamC, rvpC, RC.texMC.value, ceil, hd);
       glassA.material = gm;
     }
     floorM.uniforms.k.value = near ? 1 : 0; RC.kC.value = up ? 1 : 0;
+    // l'étage et le salon ne se voient que par la cage d'escalier : loin d'elle, on ne dessine pas les meubles de l'autre
+    fu2.visible = !((inH || inTank(cp)) && cp.y < Y + H && far2) && cp.distanceTo(home.position) < 50;   // de plus loin, on ne voit rien par les fenêtres
+    heavy.forEach(m => { m.visible = !(inH && cp.y > Y + H && far2); });
   }
 
   const up = new T.Vector3(0, 1, 0), o = new T.Object3D(), cc = new T.Color();
@@ -592,18 +597,27 @@ void main(){ vec3 v = normalize(cameraPosition - vW); vec2 p = vL.xz; float rr =
   add(new T.TorusGeometry(4.6, .14, 12, 80), white, PX, .4, PZ).rotation.x = Math.PI / 2;
   add(new T.CircleGeometry(4.5, 96).rotateX(-Math.PI / 2), poolM, PX, .38, PZ);
 
-  // --- escalier en spirale vers le puits de lumière
-  add(new T.CylinderGeometry(.45, .45, H, 24), white, STX, H / 2, STZ);
-  const stepG = new T.BoxGeometry(2.55, .16, 1.1), a0 = Math.PI * .75, top = [], rib = [], idx = [];
-  for (let i = 0; i < 16; i++) { const a = a0 + i * .3927; add(stepG, white, STX + Math.cos(a) * 1.705, .45 * (i + 1), STZ + Math.sin(a) * 1.705).rotation.y = -a; }
-  for (let j = 0; j <= 64; j++) {
-    const u = j / 64, a = a0 + u * 15 * .3927, y = .45 + u * 15 * .45, x = STX + Math.cos(a) * 3.05, z = STZ + Math.sin(a) * 3.05;
-    rib.push(x, y - .35, z, x, y + .95, z); top.push(new T.Vector3(x, y + .98, z));
-    if (j) { const k = j * 2; idx.push(k - 2, k - 1, k, k - 1, k + 1, k); }
+  // --- escalier sculpté jusqu'à l'étage : vingt marches sur un tour et quart, sans noyau ; contremarches pleines, deux
+  // garde-corps pleins qui s'enroulent avec lui, un dessous lisse d'un seul tenant
+  const ribM = gloss(); ribM.side = T.DoubleSide;
+  const grid = (nu, nv, f) => {   // surface (u, v) de [0, 1]² → point
+    const pos = [], idx = [];
+    for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) pos.push(...f(i / nu, j / nv));
+    for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) { const a = j * (nu + 1) + i, b = a + nu + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); return g;
+  };
+  {
+    const r0 = .85, r1 = 3.05, P = (k, r, y) => [STX + Math.cos(SA + k * SD) * r, y, STZ + Math.sin(SA + k * SD) * r], yl = k => RS * (Math.min(k, NS - 1) + 1);
+    for (let i = 0; i < NS; i++) {
+      add(new T.RingGeometry(r0, r1, 6, 1, -(SA + (i + .5) * SD), SD).rotateX(-Math.PI / 2), white, STX, RS * (i + 1), STZ);   // marche
+      add(grid(1, 1, (u, v) => P(i - .5, r0 + (r1 - r0) * u, RS * (i + v))), ribM);   // contremarche
+    }
+    add(grid(4, 140, (u, v) => P(-1 + v * (KT + 1), r0 + (r1 - r0) * u, Math.min(RS * v * (KT + 1), F2) - .5)), ribM);   // dessous
+    [r0, r1].forEach(r => {   // garde-corps et leur main courante ronde
+      add(grid(1, 140, (u, v) => { const k = -.5 + v * (KT + .5), b = Math.max(0, yl(k) - .55); return P(k, r, b + u * (yl(k) + 1 - b)); }), ribM);
+      add(new T.TubeGeometry(new T.CatmullRomCurve3([...Array(141)].map((_, j) => { const k = -.5 + j / 140 * (KT + .5); return new T.Vector3(...P(k, r, yl(k) + 1)); })), 280, .08, 8), white);
+    });
   }
-  const ribG = new T.BufferGeometry(); ribG.setAttribute('position', new T.Float32BufferAttribute(rib, 3)); ribG.setIndex(idx); ribG.computeVertexNormals();
-  const ribM = gloss(); ribM.side = T.DoubleSide; add(ribG, ribM);
-  add(new T.TubeGeometry(new T.CatmullRomCurve3(top), 96, .07, 8), white);
   {
     add(new T.CylinderGeometry(AR, AR, H, 96, 1, true, Math.PI / 2 - AA[1], AA[1] - AA[0]), wallM, STX, H / 2, STZ);
     add(new T.PlaneGeometry(W2 - AX, H), wallM, (W2 + AX) / 2, H / 2, AZ);
@@ -1029,9 +1043,276 @@ void main(){ vec2 c = vU - .5, uv = .5 + c*(1. + .03*dot(c, c));
     bub.setMatrixAt(n++, o.matrix); b.inner.forEach(m => bub.setMatrixAt(n++, bm.multiplyMatrices(o.matrix, m))); }); bub.instanceMatrix.needsUpdate = true; });
   hits.push({ obj: bub, fn: r => { const b = owner[r.instanceId]; if (!b) return; K.burst(r.point, b.r); K.sfx(1.4 / (b.r + .3)); b.g = 0; spot(b); } });
 
+  // ===== l'étage : un appartement futuriste de l'an 2000, au-dessus du salon, sous l'immeuble =====
+  // repère du salon, y depuis le plancher de l'étage ; la coque (up2) reste toujours visible, les meubles (fu2) se cachent vus du salon
+  // laque blanche, aluminium, chrome, verre dépoli éclairé par derrière ; bleu glacier et bleu nuit, rien de criard. Fenêtres en
+  // bandeau aux bouts ronds, portes en gélule, gorges lumineuses au plafond. Un grand séjour ouvert autour de la cage (salon à
+  // écran plat, salle à manger, cuisine, coin lecture) et, derrière une cloison, une aile privée : la chambre et le bureau
+  const up2 = new T.Group(), fu2 = new T.Group(); up2.position.y = F2; home.add(up2); up2.add(fu2);
+  const put2 = (geo, mat, x, y, z, ry = 0, p = fu2) => { const m = add(geo, mat, x, y, z, p); m.rotation.y = ry; return m; };
+  const flipG = g => { const a = g.index.array; for (let i = 0; i < a.length; i += 3) { const k = a[i + 1]; a[i + 1] = a[i + 2]; a[i + 2] = k; } g.attributes.normal.array.forEach((v, i, n) => { n[i] = -v; }); return g; };
+  const SEG2 = [], OB2 = [];   // murs et meubles droits (segments), meubles ronds (cercles) pour les collisions
+  const box2 = (x0, z0, x1, z1) => SEG2.push([x0, z0, x1, z0], [x1, z0, x1, z1], [x1, z1, x0, z1], [x0, z1, x0, z0]);
+  const floM = gloss(0xd3dce1, .08), alu = gloss(0xc6d0d8, .22), chromeM = gloss(0xeef4f7, .05), leather = gloss(0xeef2f4, .38), steel = gloss(0xaab6c0, .3);
+  const deep = gloss(0x2f4a6a, .3), iceW = gloss(0xc6dcea, .25), graphite = gloss(0x1c232b, .08), padM = gloss(0x9fb3c6, .7), duvet = gloss(0xb4c7d8, .85), frostO = gloss(0xe4eef4, .3);
+  const shellM = gloss(0xf2f5f7, .15), deepD = gloss(0x3d5f86, .45), cushM = gloss(0x6f8aa6, .7);
+  alu.metalness = .7; chromeM.metalness = .95; steel.metalness = .6; graphite.metalness = .3; shellM.side = deepD.side = T.DoubleSide; frostO.emissive.setHex(0x14232e);
+  const glow = c => new T.MeshBasicMaterial({ color: c }), ice = glow(0xd2f3ff);
+  const frost = new T.MeshStandardMaterial({ color: 0xe9f6fc, transparent: true, opacity: .5, roughness: .4, side: T.DoubleSide, depthWrite: false });   // verre dépoli
+  const lightM = new T.MeshBasicMaterial({ map: canvasTex(128, 128, (g, w, h) => {   // verre dépoli éclairé par derrière : blanc au centre, bleu glacier au bord
+    const gr = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w * .72); gr.addColorStop(0, '#f6fcff'); gr.addColorStop(.45, '#c9ebff'); gr.addColorStop(1, '#6db8ee'); g.fillStyle = gr; g.fillRect(0, 0, w, h); }) });
+  const lightPanel = (w, h, r) => { const g = new T.ShapeGeometry(rrect(w / 2, h / 2, r), 12), p = g.attributes.position, uv = g.attributes.uv; for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / w + .5, p.getY(i) / h + .5); return g; };
+  const ex = (s, d, b = 0, cs = 24) => new T.ExtrudeGeometry(s, { depth: d, bevelEnabled: b > 0, bevelThickness: b, bevelSize: b, bevelSegments: 3, curveSegments: cs }).rotateX(-Math.PI / 2);   // un plan (y de la forme → -z) monté en hauteur
+  const shag = cols => {   // tapis ras : des brins mêlés de gris bleutés
+    const tx = canvasTex(256, 256, (g, w, h) => { g.fillStyle = cols[0]; g.fillRect(0, 0, w, h);
+      for (let i = 0; i < 9000; i++) { const x = Math.random() * w, y = Math.random() * h, a = Math.random() * 6.3, l = 2 + Math.random() * 3; g.strokeStyle = cols[i % cols.length]; g.lineWidth = 1 + Math.random(); g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke(); } });
+    tx.wrapS = tx.wrapT = T.RepeatWrapping; tx.repeat.set(4, 4); return neutral(new T.MeshStandardMaterial({ map: tx, roughness: 1 }));
+  };
+  const rugM = shag(['#bccad6', '#ccd7e1', '#abbccb', '#d9e1e8', '#b4c4d3']);
+  const rug = (x, z, rx, rz) => put2(new T.CylinderGeometry(1, 1, .04, 64).scale(rx, 1, rz), rugM, x, .02, z);
+  // l'écran plat : un économiseur d'écran de l'an 2000, des rubans de lumière qui ondulent sur un fond bleu nuit
+  const tvM = new T.ShaderMaterial({ uniforms: { t: U },
+    vertexShader: 'varying vec2 vU; void main(){ vU = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position, 1.); }',
+    fragmentShader: `uniform float t; varying vec2 vU;
+void main(){ vec3 c = mix(vec3(.01,.04,.16), vec3(.04,.22,.55), vU.y); float x = vU.x*5.;
+ for (int i = 0; i < 4; i++) { float fi = float(i), y = .5 + (.18 + .06*fi)*sin(x*(.8 + .25*fi) + t*(.45 + .17*fi) + fi*1.7)*cos(t*.13 + fi*2.3);
+  c += mix(vec3(.2,.6,1.), vec3(.75,.95,1.), fi/3.)*.002/(abs(vU.y - y) + .004); }
+ c *= .92 + .08*sin(vU.y*360.);
+ gl_FragColor = vec4(c, 1.); }` });
+  const deskTex = canvasTex(256, 128, (g, w, h) => {   // un bureau d'ordinateur de l'époque : fond bleu-vert, icônes, une fenêtre, la barre des tâches
+    const gr = g.createLinearGradient(0, 0, w, h); gr.addColorStop(0, '#1b6f9a'); gr.addColorStop(1, '#3fb0cf'); g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,.9)'; for (let i = 0; i < 4; i++) g.fillRect(10, 10 + i * 24, 14, 14);
+    g.fillStyle = '#f2f6f8'; g.fillRect(70, 20, 150, 78); g.fillStyle = '#2a5f9e'; g.fillRect(70, 20, 150, 12);
+    g.fillStyle = '#c9d4dc'; g.fillRect(0, h - 14, w, 14); g.fillStyle = '#4a7fb5'; g.fillRect(3, h - 12, 30, 10);
+  });
+  const shellG = new T.LatheGeometry([[.05, .44], [.28, .45], [.38, .52], [.42, .7], [.4, .92], [.34, 1.02]].map(([r, y]) => new T.Vector2(r, y)), 40, .32 * Math.PI, 1.36 * Math.PI);   // coque moulée, ouverte vers +z
+  const padG = new T.CylinderGeometry(.3, .3, .05, 32), seatG = new T.LatheGeometry([[0, 0], [.2, 0], [.24, .02], [.26, .06], [.24, .1], [.18, .12], [0, .125]].map(([r, y]) => new T.Vector2(r, y)), 32);
+  // les sièges-sphères : une coque ouverte sur le côté (vers -z avant rotation) ; ry pour l'ouvrir vers (dx, dz)
+  const orb = (r, cut) => new T.SphereGeometry(r, 40, 24, 0, Math.PI * 2, 0, Math.PI - cut).rotateX(Math.PI / 2), face = (dx, dz) => Math.atan2(-dx, -dz);
+  const ballChair = (x, z, dx, dz) => {   // fauteuil-boule : coque blanche, dedans bleu nuit, sur un pied chromé
+    const ry = face(dx, dz), l = Math.hypot(dx, dz), ux = dx / l, uz = dz / l;
+    put2(orb(.68, 1.05), white, x, .8, z, ry); put2(orb(.65, 1.05), deepD, x, .8, z, ry);
+    put2(new T.TorusGeometry(.68 * Math.sin(1.05), .03, 8, 48), white, x + ux * .68 * Math.cos(1.05), .8, z + uz * .68 * Math.cos(1.05), ry);
+    put2(new T.SphereGeometry(.45, 32, 16).scale(1, .3, 1), deepD, x, .52, z); put2(new T.SphereGeometry(.4, 32, 16).scale(1, .9, .35), deepD, x - ux * .4, .86, z - uz * .4, ry);
+    put2(new T.CylinderGeometry(.34, .4, .04, 40), chromeM, x, .02, z); put2(new T.CylinderGeometry(.05, .05, .12, 12), chromeM, x, .1, z); OB2.push([x, z, .78]);
+  };
+
+  // --- la coque : plancher (percé de la cage, sauf le palier), plafond, garde-corps de verre ; murs blancs, fenêtres en bandeau
+  {
+    const a0 = SA + KT * SD, a1 = a0 + 4.5 * SD, hole = new T.Path();
+    hole.moveTo(STX, -STZ); for (let i = 0; i <= 48; i++) { const a = a1 + (a0 + 2 * Math.PI - a1) * i / 48; hole.lineTo(STX + HR * Math.cos(a), -STZ - HR * Math.sin(a)); } hole.lineTo(STX, -STZ);
+    const fs = rrect(W2 - .2, D2 - .2, R - .2); fs.holes.push(hole);
+    put2(new T.ShapeGeometry(fs, 24).rotateX(-Math.PI / 2), floM, 0, 0, 0, 0, up2);
+    put2(new T.RingGeometry(.01, HR, 24, 1, a0, a1 - a0).rotateX(Math.PI / 2), white, STX, -.5, STZ, 0, up2);   // dessous du palier, et son chant
+    put2(grid(1, 1, (u, v) => [STX + Math.cos(a1) * HR * u, v * .5 - .5, STZ + Math.sin(a1) * HR * u]), ribM, 0, 0, 0, 0, up2);
+    put2(new T.ShapeGeometry(rrect(W2 - .2, D2 - .2, R - .2), 24).rotateX(Math.PI / 2), white, 0, H2, 0, 0, up2);
+    put2(new T.CylinderGeometry(HR - .06, HR - .06, 1, 48, 1, true, Math.PI / 2 - a0 - 2 * Math.PI, a0 + 2 * Math.PI - a1), pane, STX, .5, STZ, 0, up2);
+    put2(new T.TorusGeometry(HR - .06, .05, 8, 64, a0 + 2 * Math.PI - a1).rotateX(Math.PI / 2).rotateY(-a1), alu, STX, 1.02, STZ, 0, up2);
+    const rad = (a, ra, rb) => { const c = Math.cos(a), s = Math.sin(a), q = r => new T.Vector3(STX + c * r, 1.02, STZ + s * r);
+      put2(grid(1, 1, (u, v) => [STX + c * (ra + (rb - ra) * u), v, STZ + s * (ra + (rb - ra) * u)]), pane, 0, 0, 0, 0, up2); stick(q(ra), q(rb), .05, alu, up2); };
+    rad(a1, 0, HR - .06); rad(a0, 0, .85); rad(a0, 3.05, HR - .06);
+  }
+  // pan : un pan droit de (x0, z0) à (x1, z1), épais de e, le dedans du côté +z local ; fenêtres [u0, u1] en bandeau aux bouts
+  // ronds, cerclées d'aluminium des deux côtés ; portes [u0, u1] en gélule (haut en demi-cercle), chambranle d'aluminium ;
+  // enduits [+z, -z]
+  const WIN = [.95, 2.75], DOOR = 3.05;   // fenêtres : allège, haut ; portes : haut
+  const pan = (x0, z0, x1, z1, e, h, wins = [], doors = [], coat = []) => {
+    const L = Math.hypot(x1 - x0, z1 - z0), ry = -Math.atan2(z1 - z0, x1 - x0), s = new T.Shape(), hh = (WIN[1] - WIN[0]) / 2, wy = (WIN[0] + WIN[1]) / 2;
+    s.moveTo(0, 0);
+    doors.forEach(([u0, u1]) => { const r = (u1 - u0) / 2; s.lineTo(u0, 0); s.lineTo(u0, DOOR - r); s.absarc(u0 + r, DOOR - r, r, Math.PI, 0, true); s.lineTo(u1, 0); });
+    s.lineTo(L, 0); s.lineTo(L, h); s.lineTo(0, h); s.lineTo(0, 0);
+    wins.forEach(([u0, u1]) => s.holes.push(rrp(new T.Path(), (u0 + u1) / 2, wy, (u1 - u0) / 2, hh, hh)));
+    put2(new T.ExtrudeGeometry(s, { depth: e, bevelEnabled: false, curveSegments: 12 }).translate(0, 0, -e / 2), white, x0, 0, z0, ry, up2);
+    coat.forEach((m, i) => { if (m) { const g = new T.ShapeGeometry(s, 12).translate(0, 0, (e / 2 + .006) * (i ? -1 : 1)); put2(i ? flipG(g) : g, m, x0, 0, z0, ry, up2); } });
+    const ring = (sh, d, z) => put2(new T.ExtrudeGeometry(sh, { depth: d, bevelEnabled: false, curveSegments: 14 }).translate(0, 0, z), alu, x0, 0, z0, ry, up2);
+    wins.forEach(([u0, u1]) => { const c = (u0 + u1) / 2, hw = (u1 - u0) / 2;
+      put2(new T.PlaneGeometry(2 * hw, 2 * hh).translate(c, wy, 0), pane, x0, 0, z0, ry, up2);
+      [e / 2, -e / 2 - .05].forEach(z => { const f = rrp(new T.Shape(), c, wy, hw + .12, hh + .12, hh + .12); f.holes.push(rrp(new T.Path(), c, wy, hw, hh, hh)); ring(f, .05, z); }); });
+    doors.forEach(([u0, u1]) => { const r = (u1 - u0) / 2, c = u0 + r, y = DOOR - r, a = .02, b = .1, f = new T.Shape();   // un U renversé, de 2 cm dans l'ouverture à 10 cm sur le mur
+      f.moveTo(u0 - b, 0); f.lineTo(u0 - b, y); f.absarc(c, y, r + b, Math.PI, 0, true); f.lineTo(u1 + b, 0); f.lineTo(u1 - a, 0); f.lineTo(u1 - a, y); f.absarc(c, y, r - a, 0, Math.PI, false); f.lineTo(u0 + a, 0); f.lineTo(u0 - b, 0);
+      ring(f, e + .04, -e / 2 - .02); });
+  };
+  const COVES = [[14.6, -9.2, 3.1, 3.1], [-19.4, -7, 2.3, 2.5], [-13.2, 10.9, 2.2, 1.6], [15.8, 11, 2.3, 2]];   // gorges lumineuses ovales au plafond : x, z, rx, rz
+  {
+    const EH = H2 + .45, N = -(D2 - .15), S = D2 - .15, E = W2 - .15, Wx = -(W2 - .15);   // jusqu'à l'immeuble ; axe des murs à 15 cm du nu
+    pan(-15, N, -6, N, .3, EH, [[1.2, 7.8]]); pan(-6, N, 8, N, .3, EH, [[1, 13]]); pan(8, N, 15, N, .3, EH, [[.8, 6.2]]);   // chambre, salle à manger (12 m de vitre), salon
+    pan(15, S, 8, S, .3, EH, [[1, 6]]); pan(8, S, -8, S, .3, EH, [[.8, 3.4]]); pan(-8, S, -15, S, .3, EH, [[1, 6]]);       // coin lecture, cuisine, bureau
+    pan(E, -8, E, 8, .3, EH, [[9.5, 15]]);   // le mur de l'écran, puis une fenêtre au coin lecture
+    pan(Wx, 8, Wx, 0, .3, EH, [[1.5, 6.5]], [], [iceW]); pan(Wx, 0, Wx, -8, .3, EH, [], [], [deep]);   // bureau ; chambre : le mur de la tête de lit, bleu nuit
+    [[W2 - R, D2 - R, 0], [-(W2 - R), D2 - R, 1.5], [W2 - R, -(D2 - R), .5], [-(W2 - R), -(D2 - R), 1]].forEach(([x, z, a]) => {
+      put2(new T.CylinderGeometry(R, R, EH, 24, 1, true, a * Math.PI, Math.PI / 2), white, x, EH / 2, z, 0, up2);
+      put2(flipG(new T.CylinderGeometry(R - .3, R - .3, EH, 24, 1, true, a * Math.PI, Math.PI / 2)), white, x, EH / 2, z, 0, up2);
+    });
+    // la cloison de l'aile privée (deux portes en gélule) et le mur entre chambre et bureau ; leurs segments pour les
+    // collisions, coupés aux portes ; une plinthe d'aluminium de chaque côté
+    [[-6, -14.72, -6, 0, [[10.12, 12.72]]], [-6, 0, -6, 14.72, [[2, 4.6]]], [-21.7, 0, -6.12, 0, [], [iceW, null]]].forEach(([x0, z0, x1, z1, doors, coat]) => {
+      pan(x0, z0, x1, z1, .24, H2, [], doors, coat);
+      const L = Math.hypot(x1 - x0, z1 - z0), at = u => [x0 + (x1 - x0) * u / L, z0 + (z1 - z0) * u / L], nx = -(z1 - z0) / L * .13, nz = (x1 - x0) / L * .13;
+      let u = 0; [...doors, [L, L]].forEach(([u0, u1]) => { SEG2.push([...at(u), ...at(u0)]);
+        const [mx, mz] = at((u + u0) / 2); if (u0 > u) [-1, 1].forEach(k => put2(new T.BoxGeometry(u0 - u, .07, .02), alu, mx + nx * k, .035, mz + nz * k, -Math.atan2(z1 - z0, x1 - x0), up2)); u = u1; });
+    });
+    // gorge lumineuse en haut des murs, filet au ras du sol
+    const loop = (y, inset) => { const cv = []; [[W2 - R, -(D2 - R), -.5], [W2 - R, D2 - R, 0], [-(W2 - R), D2 - R, .5], [-(W2 - R), -(D2 - R), 1]].forEach(([x, z, q]) => { for (let i = 0; i <= 12; i++) { const a = (q + i / 12 * .5) * Math.PI; cv.push(new T.Vector3(x + Math.cos(a) * (R - inset), y, z + Math.sin(a) * (R - inset))); } }); return new T.CatmullRomCurve3(cv, true); };
+    put2(new T.TubeGeometry(loop(H2 - .14, .36), 320, .035, 6, true), ice, 0, 0, 0, 0, up2); put2(new T.TubeGeometry(loop(.05, .36), 320, .022, 6, true), ice, 0, 0, 0, 0, up2);
+    [.56, .64].forEach(y => put2(new T.TubeGeometry(loop(y, .315), 320, .012, 6, true), alu, 0, 0, 0, 0, up2));   // deux filets d'aluminium, sous les fenêtres
+    COVES.forEach(([x, z, rx, rz]) => [1, .86].forEach(k => put2(new T.RingGeometry(.97, 1, 96).rotateX(Math.PI / 2).scale(rx * k, 1, rz * k), ice, x, H2 - .015, z, 0, up2)));
+    const P = []; for (let x = -18.5; x < 21; x += 5.6) for (let z = -11.5; z < 12; z += 4.6) if (Math.hypot(x - STX, z - STZ) > HR + 1 && Math.hypot(Math.max(Math.abs(x) - (W2 - R), 0), Math.max(Math.abs(z) - (D2 - R), 0)) < R - 1
+      && !COVES.some(([cx, cz, rx, rz]) => Math.hypot((x - cx) / (rx + .8), (z - cz) / (rz + .8)) < 1)) P.push([x, z]);   // spots ronds
+    const sp = new T.InstancedMesh(new T.CircleGeometry(.24, 24).rotateX(Math.PI / 2), glow(0xf2fdff), P.length);
+    P.forEach(([x, z], i) => { o.position.set(x, H2 - .01, z); o.rotation.set(0, 0, 0); o.scale.setScalar(1); o.updateMatrix(); sp.setMatrixAt(i, o.matrix); }); sp.frustumCulled = false; up2.add(sp);
+  }
+
+  // --- le salon, au nord de la cage : un canapé en arc de cuir blanc tourné vers l'écran plat du mur est, une table galet,
+  // un lampadaire en arc chromé ; un paravent de verre dépoli vers la salle à manger
+  {
+    const lx = 14.6, lz = -9.2, mz = -5.8, fc = Math.atan2(mz - lz, 21.6 - lx), a = fc + 1.13, b = fc + 5.15;
+    const sector = (r0, r1, p, q) => { const s = new T.Shape(); s.absarc(0, 0, r1, -p, -q, true); s.absarc(0, 0, r0, -q, -p, false); return s; };
+    rug(lx, lz, 3.6, 3.6);
+    put2(ex(sector(1.95, 2.62, a, b), .07, 0, 64), alu, lx, 0, lz);   // un pied en retrait : le canapé flotte
+    put2(ex(sector(1.75, 2.8, a, b), .12, .04, 64), leather, lx, .1, lz); put2(ex(sector(2.56, 2.82, a, b), .58, .08, 64), leather, lx, .14, lz);   // socle, dossier
+    for (let i = 0, n = 5, sp = (b - a) / n; i < n; i++) { const p = a + i * sp + .025, q = p + sp - .05;   // coussins d'assise et de dos
+      put2(ex(sector(1.8, 2.52, p, q), .12, .04, 24), cushM, lx, .29, lz); put2(ex(sector(2.32, 2.5, p, q), .32, .05, 24), cushM, lx, .46, lz); }
+    [-.75, 0, .75].forEach((d, i) => { const w = fc + Math.PI + d, x = lx + Math.cos(w) * 2.12, z = lz + Math.sin(w) * 2.12;
+      put2(soft(.5, .44, .16, .07, .03).rotateX(.25), i === 1 ? deep : iceW, x, .7, z, Math.atan2(Math.cos(w), Math.sin(w))); });
+    for (let w = a + .15; w < b; w += .36) OB2.push([lx + Math.cos(w) * 2.25, lz + Math.sin(w) * 2.25, .75]);
+    put2(new T.LatheGeometry([[0, 0], [.85, 0], [.97, .05], [1, .14], [.96, .24], [.84, .3], [0, .31]].map(([r, y]) => new T.Vector2(r, y)), 64).scale(1.05, 1.25, .8), white, lx + .2, 0, lz);
+    put2(new T.SphereGeometry(.15, 32, 20), chromeM, lx + .45, .54, lz - .1); put2(new T.TorusGeometry(.16, .045, 16, 48), chromeM, lx - .2, .6, lz + .15, .6);
+    OB2.push([lx + .2, lz, .95]);
+    const bx = lx - 3.2, bz = lz - 2.3;   // le lampadaire : un socle derrière le canapé, l'arc passe au-dessus du dossier
+    put2(soft(.5, .22, .5, .1), white, bx, .11, bz); OB2.push([bx, bz, .45]);
+    put2(new T.TubeGeometry(new T.QuadraticBezierCurve3(new T.Vector3(bx, .2, bz), new T.Vector3(bx + 1.2, 4.1, bz + .8), new T.Vector3(lx + .2, 2.7, lz)), 48, .03, 8), chromeM, 0, 0, 0);
+    put2(new T.SphereGeometry(.34, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), chromeM, lx + .2, 2.36, lz); put2(new T.CircleGeometry(.32, 32).rotateX(Math.PI / 2), glow(0xfff8ec), lx + .2, 2.37, lz);
+    // le mur de l'écran : console suspendue, écran plat cerclé d'aluminium, deux colonnes de son, une boule de basses
+    put2(soft(.5, .36, 3.8, .17), white, 21.4, .62, mz); put2(new T.BoxGeometry(.04, .02, 3.5), ice, 21.36, .43, mz);
+    put2(new T.ExtrudeGeometry(rrect(2.6, 1.35, .55), { depth: .03, bevelEnabled: false, curveSegments: 12 }), deep, 21.695, 1.75, mz, -Math.PI / 2);
+    put2(soft(.07, 1.24, 2.14, .05), alu, 21.64, 1.95, mz); put2(new T.PlaneGeometry(2.02, 1.13), tvM, 21.6, 1.95, mz, -Math.PI / 2);
+    [-8.05, -3.55].forEach(z => { put2(new T.CylinderGeometry(.13, .15, 1.2, 32).scale(1, 1, 1.5), alu, 21.15, .62, z); put2(new T.CylinderGeometry(.2, .22, .03, 32), chromeM, 21.15, .015, z); });
+    put2(new T.SphereGeometry(.28, 32, 20), chromeM, 20.95, .28, -9.1);
+    box2(20.85, -8.5, 21.7, -3.1); OB2.push([20.95, -9.1, .45]);
+    const fx = 8.6, f0 = -14.6, f1 = -8.4;   // le paravent
+    put2(new T.PlaneGeometry(f1 - f0, 2.3), frost, fx, 1.25, (f0 + f1) / 2, Math.PI / 2);
+    [.08, 2.42].forEach(y => put2(new T.BoxGeometry(.06, .06, f1 - f0), alu, fx, y, (f0 + f1) / 2)); put2(new T.CylinderGeometry(.03, .03, 2.45, 12), alu, fx, 1.225, f1);
+    SEG2.push([fx, f0, fx, f1]);
+    areca(10.1, -13.3, 1, 0, fu2); OB2.push([10.1, -13.3, .8]);
+  }
+
+  // --- la salle à manger, devant les 12 m de vitre : table ronde de verre sur pied tulipe, six chaises-coques blanches sur pied
+  // chromé, un anneau lumineux suspendu ; un bahut flottant à bandeau éclairé contre la cloison
+  {
+    const tx = 1.2, tz = -9;
+    rug(tx, tz, 3, 3);
+    put2(new T.LatheGeometry([[0, 0], [.55, 0], [.57, .03], [.3, .1], [.12, .3], [.09, .55], [.12, .7], [.2, .74], [0, .74]].map(([r, y]) => new T.Vector2(r, y)), 48), white, tx, 0, tz);
+    put2(new T.CylinderGeometry(1.25, 1.25, .035, 72), glassMat(0xd8f4ff, .14), tx, .76, tz); put2(new T.TorusGeometry(1.25, .018, 6, 96).rotateX(Math.PI / 2), alu, tx, .76, tz);
+    const pedG = new T.LatheGeometry([[0, 0], [.3, 0], [.31, .02], [.1, .06], [.04, .2], [.05, .42], [0, .44]].map(([r, y]) => new T.Vector2(r, y)), 32);
+    for (let i = 0; i < 6; i++) { const w = (i + .5) * Math.PI / 3, x = tx + Math.cos(w) * 1.85, z = tz + Math.sin(w) * 1.85;
+      put2(pedG, chromeM, x, 0, z); put2(shellG, shellM, x, 0, z, Math.atan2(tx - x, tz - z)); put2(padG, padM, x, .48, z); OB2.push([x, z, .45]); }
+    OB2.push([tx, tz, 1.4]);
+    put2(new T.TorusGeometry(1.05, .035, 10, 96).rotateX(Math.PI / 2), ice, tx, 2.74, tz); put2(new T.TorusGeometry(1.05, .055, 12, 96).rotateX(Math.PI / 2), alu, tx, 2.8, tz);
+    [0, 2, 4].forEach(k => { const w = k * Math.PI / 3 + .3, x = tx + Math.cos(w) * 1.05, z = tz + Math.sin(w) * 1.05; stick(new T.Vector3(x, 2.84, z), new T.Vector3(x, H2, z), .006, cableM, fu2); });
+    put2(soft(.55, .72, 4.4, .1), white, -5.55, .5, -9); put2(new T.PlaneGeometry(4.1, .14), lightM, -5.27, .62, -9, Math.PI / 2);
+    put2(lightPanel(3.4, 1.3, .45), lightM, -5.86, 2.05, -9, Math.PI / 2);
+    put2(new T.SphereGeometry(.16, 32, 20), chromeM, -5.55, 1.02, -10.4); put2(new T.CylinderGeometry(.12, .1, .5, 32), glassMat(0xcfefff, .2), -5.55, 1.11, -9.2);
+    put2(new T.TorusGeometry(.2, .05, 16, 48), chromeM, -5.55, 1.11, -7.9, Math.PI / 2);
+    box2(-5.88, -11.25, -5.25, -6.75);
+    plant(-4.4, -13.5, .9, 0, fu2); OB2.push([-4.4, -13.5, .85]);
+  }
+
+  // --- la cuisine, le long du mur sud : bas et hauts laqués blancs, plan d'aluminium, crédence de verre dépoli éclairé, évier,
+  // plaque de verre noir, un frigo-gélule en acier ; un îlot en gélule et trois tabourets chromés
+  {
+    const kz = 14.7, kx = -1.2;
+    put2(soft(8.6, .88, .66, .05), white, kx, .46, kz - .33); put2(soft(8.66, .04, .7, .015), alu, kx, .92, kz - .35);
+    put2(new T.PlaneGeometry(8.6, .5), lightM, kx, 1.2, kz - .02, Math.PI); put2(soft(8.6, .85, .42, .05), white, kx, 1.88, kz - .21);
+    put2(new T.BoxGeometry(8.4, .02, .02), ice, kx, .05, kz - .67);
+    put2(new T.CylinderGeometry(.28, .28, .01, 40).scale(1.4, 1, 1), graphite, -2.6, .945, kz - .36);
+    put2(new T.TubeGeometry(new T.QuadraticBezierCurve3(new T.Vector3(-2.6, .94, kz - .1), new T.Vector3(-2.6, 1.45, kz - .1), new T.Vector3(-2.6, 1.22, kz - .38)), 20, .02, 8), chromeM, 0, 0, 0);
+    put2(new T.BoxGeometry(.9, .01, .55), graphite, .7, .945, kz - .36);
+    put2(soft(.95, 2.3, .72, .2), steel, 3.95, 1.15, kz - .36); put2(new T.PlaneGeometry(.22, .14), glow(0x69c8ff), 3.95, 1.55, kz - .725, Math.PI);
+    stick(new T.Vector3(3.6, .7, kz - .76), new T.Vector3(3.6, 1.9, kz - .76), .02, chromeM, fu2);
+    SEG2.push([-5.6, kz - .72, 4.45, kz - .72]);
+    const ix = -.6, iz = 8.4, stad = (w, d) => rrp(new T.Shape(), 0, 0, w / 2, d / 2, d / 2);
+    put2(ex(stad(3.4, 1.1), .84, .03), white, ix, .03, iz); put2(ex(stad(3.6, 1.26), .03, .012), alu, ix, .9, iz);
+    [-1.2, 0, 1.2].forEach(d => { const x = ix + d, z = iz - 1.05;
+      put2(new T.CylinderGeometry(.22, .25, .025, 32), chromeM, x, .0125, z); stick(new T.Vector3(x, 0, z), new T.Vector3(x, .7, z), .03, chromeM, fu2);
+      put2(new T.TorusGeometry(.17, .015, 6, 28).rotateX(Math.PI / 2), chromeM, x, .3, z); put2(seatG, leather, x, .7, z); OB2.push([x, z, .35]); });
+    [-1.1, 0, 1.1].forEach(d => OB2.push([ix + d, iz, .95]));
+    put2(new T.BoxGeometry(3.2, .02, .08), ice, ix, H2 - .012, iz, 0, up2);
+  }
+
+  // --- le coin lecture, au sud-est : une bulle de plexiglas suspendue, un fauteuil-boule, une petite table tulipe, une colonne
+  // de verre dépoli qui éclaire ; au centre du séjour, une grande colonne lumineuse du sol au plafond
+  {
+    const bx = 17.6, bz = 10.2, by = 1.05, dx = -1, dz = -.35, l = Math.hypot(dx, dz), ux = dx / l, uz = dz / l, ry = face(dx, dz);
+    rug(15.6, 11.2, 2.8, 2.4);
+    put2(orb(.72, 1), glassMat(0xe9fbff, .22), bx, by, bz, ry); put2(new T.TorusGeometry(.72 * Math.sin(1), .035, 10, 48), chromeM, bx + ux * .72 * Math.cos(1), by, bz + uz * .72 * Math.cos(1), ry);
+    put2(new T.SphereGeometry(.5, 32, 16).scale(1, .32, 1), leather, bx, by - .4, bz); put2(new T.SphereGeometry(.42, 32, 16).scale(1, .9, .35), leather, bx - ux * .4, by + .02, bz - uz * .4, ry);
+    stick(new T.Vector3(bx, by + .72, bz), new T.Vector3(bx, H2, bz), .015, chromeM, fu2); OB2.push([bx, bz, .85]);
+    ballChair(13.9, 12.1, 1, -.55);
+    put2(new T.LatheGeometry([[0, 0], [.25, 0], [.26, .02], [.12, .06], [.05, .2], [.04, .45], [.07, .52], [0, .52]].map(([r, y]) => new T.Vector2(r, y)), 32), white, 15.7, 0, 11.6);
+    put2(new T.CylinderGeometry(.32, .32, .03, 48), white, 15.7, .535, 11.6); OB2.push([15.7, 11.6, .4]);
+    put2(new T.CylinderGeometry(.13, .13, 1.5, 32), lightM, 20.3, .85, 13.2); put2(new T.CylinderGeometry(.2, .22, .1, 32), chromeM, 20.3, .05, 13.2); put2(new T.CylinderGeometry(.14, .14, .04, 32), chromeM, 20.3, 1.62, 13.2); OB2.push([20.3, 13.2, .35]);
+    strelitzia(12.2, 13.7, 1, 0, fu2); OB2.push([12.2, 13.7, .75]);
+    put2(new T.CylinderGeometry(.42, .42, H2, 48, 1, true), lightM, 5.2, H2 / 2, .2); [.03, H2 - .03].forEach(y => put2(new T.CylinderGeometry(.48, .48, .06, 48), alu, 5.2, y, .2)); OB2.push([5.2, .2, .65]);
+  }
+
+  // --- la chambre : un lit bas sur socle laqué, couette gris-bleu ; derrière, un panneau de verre dépoli éclairé sur le mur
+  // bleu nuit ; chevets suspendus et globes ; une penderie à portes de verre dépoli contre le mur du bureau ; un fauteuil-boule
+  {
+    const bx = -19.7, bz = -7;
+    rug(bx + 1.8, bz, 3.4, 3.2);
+    put2(soft(2.9, .26, 2.5, .12), white, bx + .1, .2, bz); put2(soft(2.5, .22, 2.2, .1), clothM, bx + .05, .44, bz);
+    put2(soft(1.9, .09, 2.24, .04, .03), duvet, bx + .4, .58, bz); [-.55, .55].forEach(d => put2(soft(.46, .16, .8, .08, .03), clothM, bx - .95, .62, bz + d));
+    put2(lightPanel(3.2, 1.4, .35), lightM, -21.66, 1.5, bz, Math.PI / 2);
+    [-1.75, 1.75].forEach(d => { put2(soft(.6, .24, .55, .1), white, -21.35, .52, bz + d); put2(new T.SphereGeometry(.13, 24, 16), glow(0xf4fbff), -21.35, .78, bz + d); });
+    box2(-21.7, bz - 2.1, bx + 1.6, bz + 2.1);
+    put2(soft(7.2, 2.7, .62, .04), white, -14, 1.37, -.45);
+    for (let k = 0; k < 4; k++) put2(new T.PlaneGeometry(1.72, 2.52), frostO, -16.7 + k * 1.8, 1.38, -.775, Math.PI);
+    for (let k = 0; k <= 4; k++) put2(new T.BoxGeometry(.04, 2.58, .03), alu, -17.6 + k * 1.8, 1.38, -.78);
+    box2(-17.65, -.8, -10.35, -.12);
+    ballChair(-9.4, -12.4, -1, .9);
+    strelitzia(-19.2, -12.2, 1, 0, fu2); OB2.push([-19.2, -12.2, .75]);
+  }
+
+  // --- le bureau : un plateau blanc en haricot face à la fenêtre, un ordinateur en œuf de plastique bleu translucide, clavier
+  // et souris assortis, un fauteuil-coque sur piètement chromé ; des niches rondes rétroéclairées au mur ; une colonne-lampe
+  {
+    const dx = -12.6, dz = 11.7, bondi = glassMat(0x2fb4d8, .45);
+    rug(dx, dz - 1.1, 2.2, 1.7);
+    put2(ex(new T.Shape([...Array(64)].map((_, i) => { const t = i / 64 * Math.PI * 2; return new T.Vector2(1.55 * Math.cos(t), .55 * Math.sin(t) + .22 * Math.cos(2 * t)); })), .045, .015, 12), white, dx, .7, dz);
+    put2(soft(.06, .7, .55, .02), white, dx - 1.25, .35, dz + .05); put2(new T.CylinderGeometry(.035, .035, .7, 12), chromeM, dx + 1.25, .35, dz);
+    put2(new T.SphereGeometry(.36, 40, 28).scale(1, .95, .9), bondi, dx, 1.1, dz + .35); put2(new T.SphereGeometry(.3, 32, 20).scale(1, .9, .8), white, dx, 1.1, dz + .37);
+    put2(soft(.52, .42, .07, .06), white, dx, 1.12, dz + .05); put2(new T.PlaneGeometry(.42, .31), new T.MeshBasicMaterial({ map: deskTex }), dx, 1.12, dz + .01, Math.PI);
+    put2(new T.CylinderGeometry(.12, .16, .08, 32), white, dx, .8, dz + .32);
+    put2(soft(.46, .03, .16, .015), bondi, dx, .79, dz - .2); put2(soft(.42, .012, .12, .006), white, dx, .81, dz - .2);
+    put2(new T.SphereGeometry(.04, 16, 12).scale(1, .5, 1.5), bondi, dx + .38, .79, dz - .2);
+    const cz = dz - 1.05;   // le fauteuil, tourné vers le bureau
+    put2(shellG, shellM, dx, .02, cz); put2(padG, padM, dx, .5, cz);
+    put2(new T.CylinderGeometry(.035, .035, .34, 12), chromeM, dx, .27, cz);
+    for (let i = 0; i < 5; i++) { const w = i * Math.PI * .4; put2(new T.BoxGeometry(.05, .035, .36).translate(0, 0, .18).rotateY(w), chromeM, dx, .08, cz); put2(new T.SphereGeometry(.04, 12, 8), chromeM, dx + Math.sin(w) * .36, .04, cz + Math.cos(w) * .36); }
+    box2(dx - 1.6, dz - .45, dx + 1.6, dz + .8); OB2.push([dx, cz, .5]);
+    const sh = rrp(new T.Shape(), 0, 2.05, 3.6, .9, .45), ni = [-2.7, -1.35, 0, 1.35, 2.7].flatMap(x => [[x, 2.45], [x, 1.65]]);
+    ni.forEach(([x, y]) => sh.holes.push(rrp(new T.Path(), x, y, .52, .3, .28)));
+    put2(new T.ExtrudeGeometry(sh, { depth: .36, bevelEnabled: true, bevelThickness: .04, bevelSize: .04, bevelSegments: 3, curveSegments: 12 }), white, -14, 0, .16);
+    ni.forEach(([x, y], i) => { const k = i % 4, cx = -14 + x, cy = y - .3; put2(new T.PlaneGeometry(1.06, .62), lightM, cx, y, .145);
+      if (k === 0) put2(new T.SphereGeometry(.13, 24, 16), chromeM, cx, cy + .13, .36);
+      else if (k === 1) [-.16, -.06, .04].forEach((d, j) => put2(new T.BoxGeometry(.07, .4 - j * .05, .26), [deep, white, iceW][j], cx + d, cy + (.4 - j * .05) / 2, .34));
+      else if (k === 2) put2(new T.BoxGeometry(.2, .2, .2), glassMat(0xd6f3ff, .2), cx, cy + .1, .34);
+      else [0, 1, 2, 3].forEach(j => put2(new T.BoxGeometry(.14, .125, .012), alu, cx - .12 + j * .05, cy + .063, .36, .4)); });
+    put2(new T.CylinderGeometry(.13, .13, 1.5, 32), lightM, -19.6, .85, 11.4); put2(new T.CylinderGeometry(.2, .22, .1, 32), chromeM, -19.6, .05, 11.4); OB2.push([-19.6, 11.4, .35]);
+    areca(-7.3, 13.4, .95, 0, fu2); OB2.push([-7.3, 13.4, .8]);
+  }
+
+  // un appel de dessin par matériau : la coque d'un côté, les meubles de l'autre (les verres plats aussi, ils ne se croisent pas)
+  [up2, fu2].forEach(gp => {
+    const by = new Map();
+    gp.children.forEach(m => { const t = m.material; if (m.isMesh && !m.isInstancedMesh && !Array.isArray(t) && !t.isShaderMaterial && (!t.transparent || t === pane || t === frost)) { if (!by.has(t)) by.set(t, []); by.get(t).push(m); } });
+    by.forEach((ms, t) => { if (ms.length < 2) return; const at = t.map ? ['position', 'normal', 'uv'] : ['position', 'normal'];
+      gp.add(new T.Mesh(mergeG(ms.map(m => { m.updateMatrix(); return m.geometry.clone().applyMatrix4(m.matrix); }), at), t)); ms.forEach(m => gp.remove(m)); });
+  });
+
   // --- l'environnement brillant : une photo à 360° du salon, floutée, reflétée par tout ce qui est blanc
-  function capture() {
-    const crt = new T.WebGLCubeRenderTarget(256), cc = new T.CubeCamera(.1, 2000, crt), pm = new T.PMREMGenerator(renderer);
+  function capture(n = 256) {
+    const crt = new T.WebGLCubeRenderTarget(n), cc = new T.CubeCamera(.1, 2000, crt), pm = new T.PMREMGenerator(renderer);
     cc.position.set(X, Y + 3.2, Z); cc.update(renderer, scene);
     const env = pm.fromCubemap(crt.texture).texture;
     pm.dispose(); crt.dispose();
@@ -1047,10 +1328,9 @@ void main(){ vec2 c = vU - .5, uv = .5 + c*(1. + .03*dot(c, c));
     ...Array.from({ length: 18 }, (_, i) => { const a = AA[0] + (AA[1] - AA[0]) * i / 17; return [STX + Math.cos(a) * AR, STZ + Math.sin(a) * AR, .6]; }),
     ...Array.from({ length: 8 }, (_, i) => [AX + (W2 - AX) * i / 7, AZ, .6])];   // niche de l'escalier
   // l'escalier se monte : dans l'anneau des marches on suit la spirale (sk : la marche sous les pieds, en continu). On n'y entre et
-  // on n'en sort que par le bas, la rampe et le noyau retiennent ailleurs ; sur la dernière marche, la tête passe dans le dôme
-  const SD = Math.PI / 8, SA = Math.PI * .75, sm = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
+  // on n'en sort que par le bas ou, en haut, sur le palier de l'étage ; les garde-corps retiennent ailleurs
   const sR = p => Math.hypot(p.x - X - STX, p.z - Z - STZ), sA = p => Math.atan2(p.z - Z - STZ, p.x - X - STX);
-  const sH = k => k < 0 ? .53 * Math.max(0, k + 1) : .45 * (k + 1) + .08 + .8 * sm(14, 15, k);
+  const sH = k => RS * Math.min(NS, Math.max(0, k + 1));   // le dessus des marches, en continu ; F2 sur le palier
   const sTo = (p, r) => { const d = sR(p) || 1; p.x = X + STX + (p.x - X - STX) / d * r; p.z = Z + STZ + (p.z - Z - STZ) / d * r; };
   const sPt = (k, r) => { const a = SA + k * SD; return new T.Vector3(X + STX + Math.cos(a) * r, Y + 1.7 + sH(k), Z + STZ + Math.sin(a) * r); };
   let sk = null;
@@ -1067,25 +1347,58 @@ void main(){ vec2 c = vU - .5, uv = .5 + c*(1. + .03*dot(c, c));
       sk = s;
     } else {
       const k = sk + Math.atan2(Math.sin(sA(next) - sA(prev)), Math.cos(sA(next) - sA(prev))) / SD;
-      if (k > 15.2) { next.x = prev.x; next.z = prev.z; }
+      if (k > KT) { sk = null; return F2; }   // sur le palier
       else if (k < -1.5) { const a = SA - 1.5 * SD, r = sR(next); next.x = X + STX + Math.cos(a) * r; next.z = Z + STZ + Math.sin(a) * r; away(); sk = -1.5; }
       else sk = k;
       const r = sR(next), lim = sk <= .3 ? 3.05 : 2.75;
       if (r > 3.05 && sk <= .3) { sk = null; return 0; }   // sorti par le bas
-      if (r > lim) sTo(next, lim); else if (r < .8) sTo(next, .8);
+      if (r > lim) sTo(next, lim); else if (r < 1.3) sTo(next, 1.3);
     }
     return sH(sk);
   }
-  // pour un trajet guidé (porte, ordinateur) qui part de l'escalier : on redescend la spirale jusqu'au pied
+  const upstairs = p => inRect(p.x - X, p.z - Z, .6) && p.y > Y + H + .5 && p.y < Y + F2 + H2;
+  // de l'étage au haut de l'escalier : de l'aile privée par sa porte, puis à travers le séjour jusqu'au palier (au nord de la cage)
+  const route2 = p => {
+    const x = p.x - X, z = p.z - Z, e = (a, b) => new T.Vector3(X + a, Y + F2 + 1.7, Z + b), pts = [], dz = z < 0 ? -3.3 : 3.3;
+    if (x < -6) pts.push(e(-7.4, dz), e(-4.6, dz));
+    if (x < 9) pts.push(e(4, -1.2));
+    else if (z > -3.8) { if (x > 13) pts.push(e(Math.min(x, 20.6), 4.8)); pts.push(e(11, .6)); }
+    pts.push(e(11, -2.8), e(13.8, -4.4), e(16.2, -2.4)); return pts;
+  };
+  // pour un trajet guidé (porte, ordinateur) qui part de l'étage ou de l'escalier : on redescend la spirale jusqu'au pied
   function offStairs(p) {
-    const pts = [];
-    if (sk !== null && sR(p) < 3.2) { for (let k = sk - 1.5; k > -1; k -= 1.5) pts.push(sPt(k, 1.9)); pts.push(sPt(-1.2, 3.7)); }
+    const pts = sk === null && upstairs(p) ? route2(p) : [];
+    if (pts.length) sk = KT;
+    if (sk !== null && (pts.length || sR(p) < 3.2)) { for (let k = sk - 1.5; k > -1; k -= 1.5) pts.push(sPt(k, 1.9)); pts.push(sPt(-1.2, 3.7)); }
     sk = null; return pts;
   }
-  const inside = p => inRect(p.x - X, p.z - Z, .6) && (p.y < Y + H || (sk !== null && sR(p) < 3.2));
+  const inside = p => inRect(p.x - X, p.z - Z, .6) && (p.y < Y + H || (sk !== null && sR(p) < 3.4) || upstairs(p));
   const inTank = p => p.x - X < -W2 && p.x - X > -30 && Math.abs(p.z - Z) < 8 && p.y - Y > .5 && p.y - Y < H - .7;
+  // à l'étage : on reste entre les murs, on passe les portes, on contourne les meubles ; la cage d'escalier est bordée d'un
+  // garde-corps sauf sur le palier, d'où l'on prend la dernière marche
+  const wallHit = (prev, next, x0, z0, x1, z1) => {
+    const dx = x1 - x0, dz = z1 - z0, sd = q => (q.x - X - x0) * dz - (q.z - Z - z0) * dx, px = next.x - X, pz = next.z - Z;
+    const t = Math.max(0, Math.min(1, ((px - x0) * dx + (pz - z0) * dz) / (dx * dx + dz * dz))), qx = x0 + dx * t, qz = z0 + dz * t, d = Math.hypot(px - qx, pz - qz);
+    if (t > 0 && t < 1 && sd(prev) * sd(next) < 0) { next.x = prev.x; next.z = prev.z; return; }   // traversé d'un coup
+    if (d < .45 && d > 1e-6) { next.x = X + qx + (px - qx) / d * .45; next.z = Z + qz + (pz - qz) / d * .45; }
+  };
+  const sStep = p => { let s = (sA(p) - SA) / SD; return s - 16 * Math.round((s - KT) / 16); };   // la marche (en continu) sous p, autour du palier
+  const hole = q => { const r = sR(q), s = sStep(q); return r < HR + .35 && !(s >= KT && s <= KT + 4.5 - .35 / Math.max(r, .5) / SD); };
+  function floor2(prev, next) {
+    if (!inRect(next.x - X, next.z - Z, .6)) { next.x = prev.x; next.z = prev.z; }
+    for (const w of SEG2) wallHit(prev, next, ...w);
+    for (const [ox, oz, r] of OB2) { const dx = next.x - X - ox, dz = next.z - Z - oz, d = Math.hypot(dx, dz); if (d < r && d > 1e-6) { next.x = X + ox + dx / d * r; next.z = Z + oz + dz / d * r; } }
+    if (hole(next)) {
+      const s = sStep(next), r = sR(next);
+      if (s > KT - 1 && r > 1.3 && r < 2.75 && !hole(prev)) { sk = s; next.y = Y + 1.7 + sH(sk); return; }   // on descend
+      const nx = next.x; next.x = prev.x;   // sinon on glisse le long du garde-corps
+      if (hole(next)) { next.x = nx; next.z = prev.z; if (hole(next)) next.x = prev.x; }
+    }
+    next.y = Y + F2 + 1.7;
+  }
   function collide(prev, next) {
-    const lx = next.x - X, lz = next.z - Z, low = prev.y < Y + H + 1.5, door = Math.abs(lx) < 2.1 && lz < -D2 + 1.2;
+    const lx = next.x - X, lz = next.z - Z, low = prev.y < Y + F2 + H2 + .6, door = prev.y < Y + H && Math.abs(lx) < 2.1 && lz < -D2 + 1.2;
+    if (sk === null && upstairs(prev)) { floor2(prev, next); return; }
     if (inside(prev)) {
       if (!inRect(lx, lz, .6) && !(Math.abs(lx) < 2.1 && lz < 0)) { next.x = prev.x; next.z = prev.z; }
       for (const [ox, oz, r] of obst) {
@@ -1094,19 +1407,18 @@ void main(){ vec2 c = vU - .5, uv = .5 + c*(1. + .03*dot(c, c));
       }
       const fl = stair(prev, next);
       if (inRect(next.x - X, next.z - Z, .6)) next.y = Y + 1.7 + fl;
-    } else if (inRect(lx, lz, -.8) || (lx < -W2 && lx > -31 && Math.abs(lz) < 9)) {
-      if (low && !door) { next.x = prev.x; next.z = prev.z; } else if (!door) next.y = Math.max(next.y, Y + H + 2.5);
-    }
+    } else if (inRect(lx, lz, -.8)) { if (low && !door) { next.x = prev.x; next.z = prev.z; } }   // l'étage ; au-dessus, l'immeuble (city.js)
+    else if (lx < -W2 && lx > -31 && Math.abs(lz) < 9) { if (prev.y < Y + H + 1.5) { next.x = prev.x; next.z = prev.z; } else next.y = Math.max(next.y, Y + H + 2.5); }   // on se pose sur le grand bac
   }
-  const at = (x, y, z) => new T.Vector3(X + x, Y + y, Z + z);
-  // les pièces blanches fixes posées à même le salon ne font plus qu'un appel de dessin : le salon est rendu deux ou trois
+  const at = (x, y, z) => new T.Vector3(X + x, Y + y, Z + z), heavy = [kelp, sword, fishB, fishF, eyeW, eyeP, rayMesh, bpts, bub];   // toujours dessinés (pas d'élimination)
+  // les pièces blanches fixes posées à même le salon ne font plus qu'un appel de dessin (et l'escalier un second) : le salon est rendu deux ou trois
   // fois par image (vue, reflet du sol, vue depuis l'eau) ; les montants du bac restent à part (cachés vus de l'eau)
-  {
-    const ms = home.children.filter(m => m.isMesh && m.material === white && !bars.includes(m));
+  [white, ribM].forEach(mat => {   // ribM : les contremarches, le dessous et les garde-corps de l'escalier
+    const ms = home.children.filter(m => m.isMesh && m.material === mat && !bars.includes(m));
     ms.forEach(m => m.updateMatrix());
-    home.add(new T.Mesh(mergeG(ms.map(m => m.geometry.clone().applyMatrix4(m.matrix)), ['position', 'normal']), white));
+    home.add(new T.Mesh(mergeG(ms.map(m => m.geometry.clone().applyMatrix4(m.matrix)), ['position', 'normal']), mat));
     ms.forEach(m => home.remove(m));
-  }
+  });
   return {
     reflect, through, capture, inside, inTank, collide, offStairs, at, pc: pcApi, group: home, kit: { merge: mergeG, rrp, plant, gloss },
     update(dt, t) { U.value = t; ups.forEach(f => f(dt, t)); },

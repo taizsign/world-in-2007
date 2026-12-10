@@ -160,8 +160,23 @@ function tick(now) {
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
-// la maison 3D se construit pendant que la bulle attend, pas au clic (~0,5 s de calcul)
-(window.requestIdleCallback ? f => requestIdleCallback(f, { timeout: 1500 }) : f => setTimeout(f, 800))(() => window.World && World.prepare());
+// graphismes bas, moyen ou haut, choisis ici (le dernier choix est gardé) ; la maison suit le niveau, même déjà construite
+const gfx = $('#gfx'), gb = [...gfx.querySelectorAll('button')];
+const mark = g => gb.forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.g === g)));
+if (window.World && World.tier) {
+  let saved = null; try { saved = localStorage.getItem('gfx'); } catch (e) {}
+  if (/^[012]$/.test(saved || '')) World.tier(+saved, true);
+  mark(World.tier());
+  gfx.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    World.tier(+b.dataset.g, true); mark(+b.dataset.g);
+    try { localStorage.setItem('gfx', b.dataset.g); } catch (e) {}
+  });
+} else gfx.remove();
+// la maison 3D se construit pendant que la bulle attend, pas au clic (~0,5 s de calcul) ; en WebGL 1, seul le niveau bas existe
+(window.requestIdleCallback ? f => requestIdleCallback(f, { timeout: 1500 }) : f => setTimeout(f, 800))(() => window.World && Promise.resolve(World.prepare()).then(() => {
+  if (World.gl1 && World.gl1()) { gb.forEach(b => { b.disabled = b.dataset.g !== '0'; }); mark(0); }
+}));
 
 // --- petits outils
 const el = (tag, cls, parent = intro) => { const e = document.createElement(tag); if (cls) e.className = cls; parent.appendChild(e); return e; };

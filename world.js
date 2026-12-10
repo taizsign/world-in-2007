@@ -115,7 +115,7 @@ vec3 bumpN(vec3 n, float h, float k){ return n; }
     return g;
   };
   function crownG(d) {
-    d = Math.max(0, d - (Q > 1 ? 0 : 1));   // allégé (téléphones) : des boules moins fines, trois fois moins de triangles
+    d = Math.max(0, d - (fine ? 0 : 1));   // allégé (téléphones) : des boules moins fines, trois fois moins de triangles
     const L = [[0, 0, 0, 1.55], [1.15, .25, .1, 1.15], [-.55, .35, .95, 1.2], [-.6, .2, -.9, 1.1], [.1, 1.05, -.1, 1.2], [.7, -.45, .75, .95], [-1.05, -.35, -.05, 1], [.45, .55, -.95, 1.05]];
     const g = cat(L.map(([x, y, z, r]) => new T.IcosahedronGeometry(r, d).translate(x, y, z))), p = g.attributes.position, n = g.attributes.normal, v = new T.Vector3(), w = new T.Vector3();
     for (let i = 0; i < p.count; i++) { w.fromBufferAttribute(p, i).y += .3; v.fromBufferAttribute(n, i).multiplyScalar(.6).addScaledVector(w.normalize(), .4).normalize(); n.setXYZ(i, v.x, v.y, v.z); }
@@ -131,6 +131,10 @@ vec3 bumpN(vec3 n, float h, float k){ return n; }
   // qualité : 2 complète (rendu en haute dynamique lissé, halo, grain, ombres fines), 1 allégée (rendu direct, ombres plus
   // grossières, reflets plus petits) ; les écrans tactiles démarrent allégés, un ordinateur trop lent y passe tout seul
   let Q = matchMedia('(pointer: coarse)').matches ? 1 : 2;
+  // niveau de graphismes, choisi sur l'écran d'entrée (sinon selon l'appareil) : 0 bas (qualité allégée), 1 moyen (qualité complète,
+  // lissage × 2, ombres douces simples), 2 haut (en plus : occlusion, rayons de soleil, ombres réalistes, et l'image rendue plus grande
+  // que l'écran puis réduite, SS, tant que l'ordinateur suit) ; auto : rien de choisi, un ordinateur trop lent descend tout seul
+  let G = Q > 1 ? 2 : 0, SS = G > 1, auto = true, fine = true;
   const ups = [], hits = [];
   const pos = new T.Vector3(), dir = new T.Vector3();
   let yaw = 0, pitch = 0;
@@ -138,18 +142,25 @@ vec3 bumpN(vec3 n, float h, float k){ return n; }
   const dbs = new T.Vector2();
   function size() {
     if (!renderer) return;
-    // en qualité complète la scène est lissée (MSAA) : la densité de pixels plafonne vers 3,7 millions de pixels
-    const dpr = devicePixelRatio || 1;
-    renderer.setPixelRatio(Q > 1 ? Math.min(dpr, Math.max(1, Math.min(1.75, Math.sqrt(3.7e6 / (innerWidth * innerHeight))))) : Math.min(dpr, 1.25));
+    // en qualité complète la scène est lissée (MSAA) : la densité de pixels plafonne vers 3,7 millions de pixels (2,8 en moyen) ; suréchantillonnée,
+    // l'image fait jusqu'à 1,5 fois l'écran de côté (densité 2 au plus), vers 5,2 millions de pixels
+    const dpr = devicePixelRatio || 1, px = innerWidth * innerHeight;
+    renderer.setPixelRatio(Q < 2 ? Math.min(dpr, 1.25) : SS ? Math.max(1, Math.min(2, dpr * 1.5, Math.sqrt(5.2e6 / px)))
+      : Math.min(dpr, Math.max(1, G > 1 ? Math.min(1.75, Math.sqrt(3.7e6 / px)) : Math.min(1.5, Math.sqrt(2.8e6 / px)))));
     renderer.setSize(innerWidth, innerHeight, false);
     cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix();
-    if (post) { renderer.getDrawingBufferSize(dbs); post.resize(dbs.x, dbs.y); }
+    if (post) { renderer.getDrawingBufferSize(dbs); post.resize(dbs.x, dbs.y, Math.max(1, renderer.getPixelRatio() / dpr)); }
   }
   async function build() {
     renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    if (!renderer.capabilities.isWebGL2) Q = 1;   // le rendu complet lit la profondeur de l'image lissée : WebGL 2 seulement
-    // shortcut: un ordinateur qui passe en allégé en route garde les ombres douces (changer de type recompilerait tout)
-    renderer.shadowMap.enabled = true; renderer.shadowMap.type = Q > 1 ? T.PCFSoftShadowMap : T.PCFShadowMap; renderer.shadowMap.autoUpdate = false;
+    if (!renderer.capabilities.isWebGL2) { Q = 1; G = 0; SS = false; }   // le rendu complet lit la profondeur de l'image lissée : WebGL 2 seulement
+    // construction soignée (boules fines, reflets en 512) sur ordinateur, ou niveau au-dessus de bas choisi avant : le niveau change ensuite
+    // en route. shortcut: un téléphone qui monte de niveau sur l'écran d'entrée, maison déjà construite, garde boules, reflets et ombres
+    // allégés jusqu'à la visite suivante (le choix est gardé)
+    fine = G > 0 || (renderer.capabilities.isWebGL2 && !matchMedia('(pointer: coarse)').matches);
+    // ombres douces de three.js, ou réalistes (PCSS) si le rayon d'ombre vaut 2 : un seul type, le niveau en change sans recompiler ;
+    // construction allégée (téléphone en bas, WebGL 1 où le calcul des réalistes ne compile pas) : les ombres simples d'avant
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = fine ? T.PCFSoftShadowMap : T.PCFShadowMap; renderer.shadowMap.autoUpdate = false;
     scene = new T.Scene(); scene.fog = new T.Fog(FOG, 260, 1500);
     cam = new T.PerspectiveCamera(62, 1, .15, 3000); cam.layers.enable(1);   // couche 1 : petits détails que le reflet de l'eau ignore
     post = makePost(); size(); addEventListener('resize', size);
@@ -164,7 +175,7 @@ vec3 bumpN(vec3 n, float h, float k){ return n; }
     scene.traverse(o => [].concat(o.material || []).forEach(m => ['map', 'normalMap'].forEach(k => { if (m[k]) m[k].anisotropy = an; })));
     await compileBg();
     grassField(); shadowFlags(); renderer.shadowMap.needsUpdate = true;   // la carte d'ombre se calcule au premier rendu (la photo du salon)
-    house.capture(); await frame(); city.env(outEnv()); hookShadow();
+    house.capture(fine ? 512 : 256); await frame(); city.env(outEnv()); hookShadow();
   }
 
   // l'ombre du soleil : une seule carte, calculée une fois (le soleil et les bâtiments ne bougent pas) et cadrée sur la ville, la
@@ -175,12 +186,12 @@ vec3 bumpN(vec3 n, float h, float k){ return n; }
     c.position.copy(sunL.position); c.lookAt(tg); c.updateMatrixWorld(); inv.copy(c.matrixWorld).invert();
     for (const x of [-112, 112]) for (const y of [-8, 72]) for (const z of [-72, 216]) b.expandByPoint(v.set(x, y, z).applyMatrix4(inv));
     Object.assign(c, { left: b.min.x, right: b.max.x, bottom: b.min.y, top: b.max.y, near: -b.max.z - 5, far: -b.min.z + 5 }); c.updateProjectionMatrix();
-    s.mapSize.setScalar(Q > 1 ? 4096 : 2048); s.bias = -.0003; s.normalBias = .1; sunL.castShadow = true;
+    s.mapSize.setScalar(G > 1 ? 4096 : 2048); s.radius = G > 1 ? 2 : 1; s.bias = -.0003; s.normalBias = .1; sunL.castShadow = true;
     // ombres réalistes (PCSS) : on cherche à quelle distance se trouve ce qui fait l'ombre, et la pénombre s'élargit avec elle,
     // nette au pied d'un arbre, floue au bout de l'ombre d'une tour ; soleil grossi deux fois pour la douceur
     const W = c.right - c.left, H = c.top - c.bottom, D = c.far - c.near, v2 = (x, y) => `vec2(${x.toFixed(6)}, ${y.toFixed(6)})`;
-    const SC = T.ShaderChunk, head = 'float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowBias, float shadowRadius, vec4 shadowCoord ) {', soft = '#elif defined( SHADOWMAP_TYPE_PCF_SOFT )';
-    console.assert(SC.shadowmap_pars_fragment.split(head).length === 2 && SC.shadowmap_pars_fragment.split(soft).length === 2, 'ombres : morceau de three.js inattendu');
+    const SC = T.ShaderChunk, head = 'float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowBias, float shadowRadius, vec4 shadowCoord ) {', soft = '#elif defined( SHADOWMAP_TYPE_PCF_SOFT )', vsm = '#elif defined( SHADOWMAP_TYPE_VSM )';
+    console.assert(SC.shadowmap_pars_fragment.split(head).length === 2 && SC.shadowmap_pars_fragment.split(soft).length === 2 && SC.shadowmap_pars_fragment.split(vsm).length === 2, 'ombres : morceau de three.js inattendu');
     SC.shadowmap_pars_fragment = SC.shadowmap_pars_fragment.replace(head, `#if defined( SHADOWMAP_TYPE_PCF_SOFT )
 float pcss( sampler2D sm, vec4 sc ) {
   float a = 6.2832*fract( 52.9829189*fract( dot( floor( sc.xy*16384. ), vec2( .06711056, .00583715 ) ) ) ), zb = 0., nb = 0., s = 0., cb = ${(3 * (W + H) / 2 / D).toFixed(5)};
@@ -194,7 +205,7 @@ float pcss( sampler2D sm, vec4 sc ) {
   return s/20.;
 }
 #endif
-` + head).replace(soft, soft + '\n\t\t\tshadow = pcss( shadowMap, shadowCoord );\n\t\t#elif 0');
+` + head).replace(soft, soft + '\n\t\t\tif ( shadowRadius > 1.5 ) shadow = pcss( shadowMap, shadowCoord ); else {').replace(vsm, '}\n\t\t' + vsm);   // rayon d'ombre 2 (niveau haut) : PCSS
     SH.shX.value = s.matrix;
   }
   // projette une ombre ce qui est opaque et immobile ; la reçoit ce qui est éclairé dehors (pas l'intérieur du salon, qui a ses
@@ -216,7 +227,7 @@ float pcss( sampler2D sm, vec4 sc ) {
   }
   // le reflet du dehors pour les blancs laqués, le verre bleu et le chrome de la ville : une photo à 360° prise au-dessus de la jetée
   function outEnv() {
-    const crt = new T.WebGLCubeRenderTarget(256), cc = new T.CubeCamera(1, 3000, crt), pm = new T.PMREMGenerator(renderer);
+    const crt = new T.WebGLCubeRenderTarget(fine ? 512 : 256), cc = new T.CubeCamera(1, 3000, crt), pm = new T.PMREMGenerator(renderer);
     cc.position.set(0, 22, 75); cc.update(renderer, scene);
     const env = pm.fromCubemap(crt.texture).texture;
     pm.dispose(); crt.dispose(); return env;
@@ -228,7 +239,7 @@ float pcss( sampler2D sm, vec4 sc ) {
   function makePost() {
     const type = renderer.extensions.has('EXT_color_buffer_float') ? T.HalfFloatType : T.UnsignedByteType;
     const rt = (o = {}) => new T.WebGLRenderTarget(2, 2, { type, depthBuffer: false, ...o });
-    const main = rt({ samples: 4, depthBuffer: true }), mips = [...Array(6)].map(() => rt()), aoRT = rt(), aoB = rt(), rays = rt();
+    const main = rt({ samples: G > 1 ? 4 : 2, depthBuffer: true }), mips = [...Array(6)].map(() => rt()), aoRT = rt(), aoB = rt(), rays = rt();
     main.depthTexture = new T.DepthTexture(2, 2);   // la profondeur lissée, lue par l'occlusion, la brume et le fondu des rayons
     const qs = new T.Scene(), qc = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1), quad = new T.Mesh(new T.PlaneGeometry(2, 2)); quad.frustumCulled = false; qs.add(quad);
     const sh = (fs, u, x) => new T.ShaderMaterial({ vertexShader: 'varying vec2 vu; void main(){ vu = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: fs, uniforms: u, depthTest: false, depthWrite: false, ...x });
@@ -271,21 +282,21 @@ void main(){ vec3 c = (f(vec2(0.))*4. + f(vec2(-1., -1.)) + f(vec2(1., -1.)) + f
     const up = sh(TAP + `void main(){ gl_FragColor = vec4((f(vec2(-2., 0.)) + f(vec2(2., 0.)) + f(vec2(0., -2.)) + f(vec2(0., 2.))
  + (f(vec2(-1., 1.)) + f(vec2(1., 1.)) + f(vec2(-1., -1.)) + f(vec2(1., -1.)))*2.)/12., 1.); }`, { src: { value: null }, px: { value: new T.Vector2() } }, { blending: T.AdditiveBlending });
     // composition : occlusion, voile d'air bleuté qui s'éclaire en regardant vers le soleil, halo, rayons, puis le grain « 2007 »
-    const fin = sh(VP + `uniform sampler2D scene, bloom, occ, rays; uniform float t; uniform vec2 res; uniform vec3 sunV, fogC;
+    const fin = sh(VP + `uniform sampler2D scene, bloom, occ, rays; uniform float t, gk, occK; uniform vec2 res; uniform vec3 sunV, fogC;
 float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233)))*43758.5453); }
 void main(){ vec3 c = texture2D(scene, vu).rgb, sc = vec3(1., .965, .88); float d = texture2D(dep, vu).r;
- c *= mix(1., texture2D(occ, vu).r, .9);
+ c *= mix(1., texture2D(occ, vu).r, occK);
  if (d < .99999) { vec3 P = vp(vu); float L = length(P), m = pow(max(dot(P/L, sunV), 0.), 5.);
   c = mix(c, fogC + sc*m*.5, (1. - exp(-L/650.))*.25); }
  c += texture2D(bloom, vu).rgb*.1 + texture2D(rays, vu).rgb*sc*.3;
  c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .97);
  vec3 e = max(c - .8, 0.); c = min(c, .8) + .2*(1. - exp(-e/.2));
  c *= 1. - .2*smoothstep(.4, 1.1, length((vu - .5)*vec2(res.x/res.y, 1.)));
- c += (h(vu*res + fract(t*7.31)*91.7) - .5)*.035;
- gl_FragColor = vec4(c, 1.); }`, { scene: { value: main.texture }, bloom: { value: mips[0].texture }, occ: { value: aoB.texture }, rays: { value: rays.texture },
-      dep, pInv, t: TU, res: { value: new T.Vector2() }, sunV: { value: new T.Vector3() }, fogC: { value: new T.Vector3(FOG.r, FOG.g, FOG.b) } });
+ c += (h(floor(vu*res/gk) + .5 + fract(t*7.31)*91.7) - .5)*.035;   // un grain par pixel d'écran
+ gl_FragColor = vec4(c, 1.); }`, { scene: { value: main.texture }, bloom: { value: mips[0].texture }, occ: { value: aoB.texture }, occK: { value: G > 1 ? .9 : 0 }, rays: { value: rays.texture },
+      dep, pInv, t: TU, res: { value: new T.Vector2() }, gk: { value: 1 }, sunV: { value: new T.Vector3() }, fogC: { value: new T.Vector3(FOG.r, FOG.g, FOG.b) } });
     const pass = (m, rt) => { quad.material = m; renderer.setRenderTarget(rt); renderer.render(qs, qc); };
-    const sp = new T.Vector3(), fw = new T.Vector3();
+    const sp = new T.Vector3(), fw = new T.Vector3(); let k = 1, hi = G > 1;   // hi : occlusion et rayons (niveau haut)
     return {
       main,
       run() {
@@ -293,19 +304,24 @@ void main(){ vec3 c = texture2D(scene, vu).rgb, sc = vec3(1., .965, .88); float 
         pInv.value.copy(cam.projectionMatrixInverse); proj.value.set(P[5], P[10], P[14]); asp.value = cam.aspect;
         fin.uniforms.sunV.value.copy(SUN).transformDirection(cam.matrixWorldInverse);
         sp.copy(SUN).multiplyScalar(1000).add(cam.position).project(cam); ray.uniforms.sun.value.set(sp.x*.5 + .5, sp.y*.5 + .5);
-        cam.getWorldDirection(fw); ray.uniforms.on.value = sp.z < 1 ? T.MathUtils.smoothstep(fw.dot(SUN), .35, .8) : 0;   // seulement face au soleil
-        pass(ao, aoRT); pass(blur, aoB); if (ray.uniforms.on.value > 0) pass(ray, rays); else { renderer.setRenderTarget(rays); renderer.clear(); }
+        cam.getWorldDirection(fw); ray.uniforms.on.value = hi && sp.z < 1 ? T.MathUtils.smoothstep(fw.dot(SUN), .35, .8) : 0;   // seulement face au soleil
+        if (hi) { pass(ao, aoRT); pass(blur, aoB); } if (ray.uniforms.on.value > 0) pass(ray, rays); else { renderer.setRenderTarget(rays); renderer.clear(); }
         let src = main;
-        mips.forEach((m, i) => { const u = down.uniforms; u.src.value = src.texture; u.px.value.set(1 / src.width, 1 / src.height); u.th.value = i ? 0 : 1.15; pass(down, m); src = m; });
+        mips.forEach((m, i) => { const u = down.uniforms; u.src.value = src.texture; u.px.value.set((i ? 1 : k) / src.width, (i ? 1 : k) / src.height); u.th.value = i ? 0 : 1.15; pass(down, m); src = m; });
         renderer.autoClear = false;   // en remontant, chaque niveau s'ajoute au précédent
         for (let i = mips.length - 1; i > 0; i--) { const u = up.uniforms; u.src.value = mips[i].texture; u.px.value.set(1 / mips[i].width, 1 / mips[i].height); pass(up, mips[i - 1]); }
         renderer.autoClear = true;
         pass(fin, null);
       },
-      resize(w, h) {
-        main.setSize(w, h); mips.forEach((m, i) => m.setSize(Math.max(1, w >> i + 1), Math.max(1, h >> i + 1)));
+      resize(w, h, s = 1) {   // s : pixels rendus par pixel d'écran ; la pyramide du halo part de la taille de l'écran
+        k = s; const bw = Math.round(w / s), bh = Math.round(h / s);
+        main.setSize(w, h); mips.forEach((m, i) => m.setSize(Math.max(1, bw >> i + 1), Math.max(1, bh >> i + 1)));
         aoRT.setSize(w >> 1, h >> 1); aoB.setSize(w >> 1, h >> 1); rays.setSize(w >> 2, h >> 2);
-        full.value.set(1 / w, 1 / h); blur.uniforms.px.value.set(2 / w, 2 / h); fin.uniforms.res.value.set(w, h);
+        full.value.set(1 / w, 1 / h); blur.uniforms.px.value.set(2 / w, 2 / h); fin.uniforms.res.value.set(w, h); fin.uniforms.gk.value = s;
+      },
+      tier(g) {   // la cible lissée se recrée si le nombre d'échantillons change
+        hi = g > 1; fin.uniforms.occK.value = hi ? .9 : 0;
+        if (main.samples !== (hi ? 4 : 2)) { main.samples = hi ? 4 : 2; main.dispose(); }
       }
     };
   }
@@ -313,11 +329,24 @@ void main(){ vec3 c = texture2D(scene, vu).rgb, sc = vec3(1., .965, .88); float 
     if (Q > 1) { renderer.setRenderTarget(post.main); renderer.render(scene, cam); post.run(); }
     else renderer.render(scene, cam);
   }
-  function setQ(q) {
-    Q = q; size();
-    const s = sunL.shadow; s.mapSize.setScalar(q > 1 ? 4096 : 2048);
+  // change de niveau : avant la construction, elle le suivra ; après, en route (choix fait pendant que la maison se construisait, ou
+  // ordinateur trop lent)
+  function setTier(g) {
+    if (renderer && !renderer.capabilities.isWebGL2) g = 0;
+    G = g; Q = g ? 2 : 1; SS = g > 1;
+    if (!sunL) return;
+    size(); post.tier(g);
+    const s = sunL.shadow; s.mapSize.setScalar(g > 1 ? 4096 : 2048); s.radius = g > 1 ? 2 : 1;
     if (s.map) { s.map.dispose(); s.map = null; }
     SH.shOn.value = 0; renderer.shadowMap.needsUpdate = true;
+    grassTier();
+  }
+  // l'herbe est construite au plus dense ; un niveau n'en dessine qu'une partie : moins de brins par carreau, et les carreaux les plus
+  // proches (ils sont rangés du centre vers le bord)
+  function grassTier() {
+    if (!grassMesh) return;
+    const RG = [22, 26, 32][G]; grassMesh.material.uniforms.RG.value = RG;
+    grassMesh.geometry.setDrawRange(0, [44, 70, 110][G] * 15); grassMesh.geometry.instanceCount = (Math.ceil(RG / 2) * 2) ** 2;
   }
 
   function sky() {
@@ -378,7 +407,7 @@ void main(){ vec3 n = normalize(d); float h = max(n.y, 0.);
   // d'en dessous donne la hauteur de la première surface au-dessus du sol
   function grassField() {
     if (!renderer.capabilities.isWebGL2) return;   // shortcut: pas d'herbe en WebGL 1 (texture flottante lue par le vertex shader)
-    const S = 2, NB = Q > 1 ? 110 : 44, RG = Q > 1 ? 32 : 22, n = Math.ceil(RG / S) * 2;
+    const S = 2, NB = 110, RG = 32, n = Math.ceil(RG / S) * 2;
     const cov = new T.WebGLRenderTarget(2048, 2048, { minFilter: T.NearestFilter, magFilter: T.NearestFilter, generateMipmaps: false });
     const cc = new T.OrthographicCamera(-200, 200, 240, -240, 1, 400);   // x de -200 à 200, z de -220 à 260, vue d'en dessous
     cc.position.set(0, -60, 20); cc.up.set(0, 0, 1); cc.lookAt(0, 100, 20); cc.updateMatrixWorld();
@@ -395,9 +424,10 @@ void main(){ vec3 n = normalize(d); float h = max(n.y, 0.);
       I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, k + 2, k + 3, k + 4, k + 3, k + 5, k + 4, k + 4, k + 5, k + 6);
     }
     const g = new T.InstancedBufferGeometry(), tl = [];
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) tl.push(i - n / 2, j - n / 2);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) tl.push([i - n / 2, j - n / 2]);
+    const ring = ([x, y]) => Math.max(Math.abs(x + .5), Math.abs(y + .5)); tl.sort((a, b) => ring(a) - ring(b));
     g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.setIndex(I);
-    g.setAttribute('tile', new T.InstancedBufferAttribute(new Float32Array(tl), 2)); g.instanceCount = n * n;
+    g.setAttribute('tile', new T.InstancedBufferAttribute(new Float32Array(tl.flat()), 2)); g.instanceCount = n * n;
     const m = new T.ShaderMaterial({ side: T.DoubleSide,
       uniforms: { ter: { value: terTex }, cov: { value: cov.texture }, covM: { value: new T.Matrix4().multiplyMatrices(cc.projectionMatrix, cc.matrixWorldInverse) },
         cen: { value: new T.Vector2() }, t: TU, RG: { value: RG }, ...SH },
@@ -446,7 +476,7 @@ void main(){ vec3 s = ${sunW}, v = normalize(vW - cameraPosition), n = normalize
   + base*vec3(1.,.95,.7)*pow(max(dot(v, s), 0.), 3.)*vV*.6*vis;   // la pointe s'allume à contre-jour
  gl_FragColor = vec4(c, 1.); }` });
     grassMesh = new T.Mesh(g, m); grassMesh.frustumCulled = false; grassMesh.userData.noCast = true; grassMesh.layers.set(1);   // le reflet de l'eau l'ignore
-    scene.add(grassMesh);
+    scene.add(grassMesh); grassTier();
   }
   // suit la caméra par pas de 2 m ; inutile vue de haut
   function grassFollow() {
@@ -516,7 +546,7 @@ void main(){ vec2 p = P.xz; vec3 v = normalize(P - cameraPosition); float L = le
     u.useR.value = on ? 1 : 0;
     if (!on) return;   // dans le salon le sol a déjà son reflet : l'eau, vue de loin à travers la baie, garde le ciel
     renderer.getDrawingBufferSize(rv);
-    const w = Math.max(2, Math.min(Q > 1 ? 1024 : 512, rv.x >> 1)), h = Math.max(2, Math.round(rv.y * w / rv.x));
+    const w = Math.max(2, Math.min(Q > 1 ? (SS ? 1536 : 1024) : 512, rv.x >> 1)), h = Math.max(2, Math.round(rv.y * w / rv.x));
     if (rrt.width !== w || rrt.height !== h) rrt.setSize(w, h);
     cam.updateMatrixWorld(); rp.setFromMatrixPosition(cam.matrixWorld); rrot.extractRotation(cam.matrixWorld);
     rl.set(0, 0, -1).applyMatrix4(rrot).add(rp); rl.y = -rl.y;
@@ -835,7 +865,7 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
   // dehors, pour rentrer : on sort d'abord du dôme si on y est, on monte, on passe au-dessus de l'immeuble si on est derrière ou
   // à côté, et on redescend par la terrasse
   const homeward = () => {
-    const s = house.spots, ex = city.exit(pos), from = ex.length ? ex[1] : pos, far = from.z > HZ - 12, alt = far ? city.top + 6 : HY + 25;
+    const s = house.spots, ex = city.exit(pos), from = ex.length ? ex[1] : pos, far = from.z > HZ - 17, alt = far ? city.top + 6 : HY + 25;
     return [pos.clone(), ...ex, new T.Vector3(from.x, Math.max(from.y, alt), from.z), new T.Vector3(HX, alt, HZ - (far ? 50 : 34)), s.terrace, s.doorOut, s.doorIn];
   };
   // un clic sur un dôme du lac : on quitte le salon ou le dôme où l'on est, on survole la ville et l'eau, on entre par la porte
@@ -843,7 +873,7 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
     if (!live || pov || !house) return;
     const s = house.spots, inH = house.inside(pos) || house.inTank(pos);
     const start = inH ? [pos.clone(), ...house.offStairs(pos), s.doorIn, s.doorOut, s.terrace] : [pos.clone(), ...city.exit(pos)];
-    const from = start[start.length - 1], alt = Math.max(from.y, from.z > HZ - 12 ? city.top + 6 : HY + 30), near = from.distanceTo(out) < 60;
+    const from = start[start.length - 1], alt = Math.max(from.y, from.z > HZ - 17 ? city.top + 6 : HY + 30), near = from.distanceTo(out) < 60;
     go([...start, ...(near ? [] : [new T.Vector3(from.x, alt, from.z), new T.Vector3(out.x, 20, out.z + 30)]), out, inn], look, 6 + from.distanceTo(out) / 40);
   };
   doorBtn.onclick = () => {
@@ -860,7 +890,7 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
     ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
     ray.setFromCamera(ndc, cam);
     let best = null;
-    for (const h of hits) { const r = ray.intersectObject(h.obj, true)[0]; if (r && (!best || r.distance < best[0].distance)) best = [r, h]; }
+    for (const h of hits) { if (!h.obj.visible) continue; const r = ray.intersectObject(h.obj, true)[0]; if (r && (!best || r.distance < best[0].distance)) best = [r, h]; }
     if (best) best[1].fn(best[0]);
   }
 
@@ -1015,11 +1045,17 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
   }
 
   const fogOut = [FOG.clone(), 260, 1500], fogIn = [new T.Color(0x18b4cc), 1, 24];
-  let perfN = 0, perfMs = 0;   // images et durée mesurées de la 3e à la 7e seconde, en qualité complète
+  // en qualité complète et sans niveau choisi, la durée des images est mesurée par tranches de 4 s dès la 3e seconde : tant que
+  // l'image est suréchantillonnée, sous ~52 images/s elle cesse de l'être ; ensuite, sous ~38 images/s, un niveau plus bas à la fois
+  let perfN = 0, perfMs = 0, perfT = 3, perfQ = false;
   function loop(now) {
     // le temps du rAF peut précéder le performance.now() pris au départ : un dt négatif ferait sortir la courbe de [0, 1]
     const raw = now - last, dt = Math.min(Math.max(raw / 1000, 0), .05); last = now; t += dt;
-    if (Q > 1 && t > 3) { if (t < 7) { perfN++; perfMs += raw; } else if (perfN) { if (perfMs / perfN > 26) setQ(1); perfN = 0; } }   // sous ~38 images/s : allégé
+    if (auto && Q > 1 && t > perfT && raw < 1000) {   // une pause (onglet caché) ne compte pas
+      perfN++; perfMs += raw;
+      if (t > perfT + 4) { const ms = perfMs / perfN; perfN = perfMs = 0; perfT = t;
+        if (SS) { if (ms > 19) { SS = false; size(); perfT = t + 1; perfQ = true; } }
+        else if (perfQ) { if (ms > 26) { setTier(G - 1); perfT = t + 1; } else perfQ = false; } } }
     step(dt);
     const tank = house.inTank(pos), isIn = house.inside(pos) || tank, fg = tank ? fogIn : fogOut;
     if (wasTank && !tank) window.sfx && window.sfx.bloop();
@@ -1051,6 +1087,13 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
   }
   let ready = null;
   function prepare() { return ready || (ready = prep()); }
+  // niveau choisi sur l'écran d'entrée : tout de suite si la maison n'est pas encore en construction, sinon au moment d'entrer
+  let want = null;
+  function tier(g, chosen) {
+    if (g === undefined) return G;
+    if (chosen) auto = false;
+    if (ready) want = g; else setTier(g);
+  }
   async function prep() {
     try {
       await build(); await compileBg();
@@ -1066,11 +1109,12 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
   async function reveal(still) {
     await prepare();
     if (!renderer || live) return;
+    if (want !== null && want !== G) setTier(want);
     live = true;
     const s = house.spots;
     if (still) { pos.copy(s.tank[3]); lookAtPt(s.roomLook, 1); }
     else { pos.copy(s.tank[0]); lookAtPt(s.tankLook, 1); flight = { curve: new T.CatmullRomCurve3(s.tank), t: 0, dur: 7, a: s.tankLook.clone(), b: s.roomLook }; }
     last = performance.now(); requestAnimationFrame(loop);
   }
-  return { prepare, reveal, pc: () => enter() };
+  return { prepare, reveal, pc: () => enter(), tier, gl1: () => !!renderer && !renderer.capabilities.isWebGL2 };
 })();

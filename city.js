@@ -365,15 +365,16 @@ void main(){ float d = length(gl_PointCoord - .5); if (d > .5) discard;
   };
 
   // ===== la ville =====
-  // l'immeuble du salon, blanc comme lui : toit-jardin, pavillon de verre, éolienne, balcons
-  const RT = tower(HX - 6, HZ + .5, 14, 10.5, 5, 8, { st: 0, y: HY + 9, y0: HY + 8 });
+  // l'immeuble du salon, blanc comme lui et de la même emprise, posé sur l'étage de la maison (house.js : F2 + H2) :
+  // toit-jardin, pavillon de verre, éolienne, balcons
+  const RT = tower(HX, HZ, 22, 15, 7, 8, { st: 0, y: HY + 13.6, y0: HY + 13.15 });
   [[-16, -4, 1], [-15.5, 5.5, .8], [-2, 7, .9], [-9, -7, .75], [4, 6.5, .7]].forEach(([x, z, s]) => trees.push([HX + x, RT, HZ + z, s * .75]));
   mesh(new T.SphereGeometry(2.8, 32, 12, 0, PI * 2, 0, PI / 2), glassMat(0xd8fbff, .05), HX - 9, RT, HZ + 1.5);
   put(white, torus(2.8, .12, 40), HX - 9, RT + .05, HZ + 1.5);
   turbine(HX + 1, RT, HZ - 2);
   {
-    const bal = []; for (let f = 1; f < 8; f++) (f % 2 ? [-12, -2.5] : [-7.2, .5]).forEach(x => bal.push([HX + x, HY + 9 + f * FH]));
-    const zf = HZ + .5 - 10.5, N = bal.length, leafy = new T.MeshStandardMaterial({ color: 0x5fd13f, roughness: .32 });
+    const bal = []; for (let f = 1; f < 8; f++) (f % 2 ? [-10, 3] : [-3.5, 9.5]).forEach(x => bal.push([HX + x, HY + 13.6 + f * FH]));
+    const zf = HZ - 15, N = bal.length, leafy = new T.MeshStandardMaterial({ color: 0x5fd13f, roughness: .32 });
     const bS = new T.InstancedMesh(new T.CylinderGeometry(2.1, 2.1, .22, 28, 1, false, PI / 2, PI), white, N),
       bG = new T.InstancedMesh(new T.CylinderGeometry(2.05, 2.05, 1.05, 28, 1, true, PI / 2, PI), pane, N),
       bR = new T.InstancedMesh(new T.TorusGeometry(2.05, .05, 6, 28, PI).rotateX(-PI / 2), white, N),
