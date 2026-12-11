@@ -27,7 +27,6 @@ float cauw(vec2 p, float t, float w){ vec2 g = floor(p), f = fract(p); float d1 
  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec2 o = vec2(float(i), float(j)), r = o + .5 + .42*sin(t*.8 + 6.2831*ch(g + o)) - f; float d = dot(r, r);
   if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d; }
  return 1. - smoothstep(0., w, sqrt(d2) - sqrt(d1)); }
-float cau(vec2 p, float t){ return cauw(p, t, .16); }
 `;
   // bruit doux (marbre, nuances), forme de la pièce et taches de soleil, partagés par le sol, les murs et le bassin
   const NZ = `float h21(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1)))*43758.5453); }
@@ -187,18 +186,22 @@ void main(){ vec2 p = vL.xz; vec3 v = normalize(cameraPosition - vW);
     renderer.setRenderTarget(r); renderer.clear(); renderer.render(scene, vc); renderer.setRenderTarget(null);
     mesh.visible = true; hide.forEach(m => { m.visible = true; });
   }
+  const vf = new T.Frustum(), vm = new T.Matrix4(), vb = new T.Box3(), seen = m => vf.intersectsBox(vb.setFromObject(m));
   function reflect(cam, hide, high = true) {
     cam.updateMatrixWorld();
     cp.setFromMatrixPosition(cam.matrixWorld);
+    vf.setFromProjectionMatrix(vm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     const inH = inRect(cp.x - X, cp.z - Z, 0), far2 = sR(cp) > HR + 3, hd = hide.concat(fu2);
-    const fy = Y + .01, near = Math.abs(cp.x - X) < W2 + 14 && Math.abs(cp.z - Z) < D2 + 14 && cp.y > fy && cp.y < Y + H + 4 && !(inH && cp.y > Y + H), up = near && high && cp.y < Y + H - .3;
+    const fy = Y + .01, zone = Math.abs(cp.x - X) < W2 + 14 && Math.abs(cp.z - Z) < D2 + 14 && cp.y > fy && cp.y < Y + H + 4 && !(inH && cp.y > Y + H);
+    // chaque reflet n'est rendu que si la surface qui le montre est dans le champ (dos à la maison sur la terrasse : aucun)
+    const near = zone && (seen(floor) || seen(poolS)), up = zone && high && cp.y < Y + H - .3 && seen(ceil);
     floorM.uniforms.k.value = RC.kC.value = 0;   // pendant les rendus miroirs, sol, bassin et plafond ne lisent pas leur propre reflet
-    if (near) {
+    if (near || up) {
       renderer.getDrawingBufferSize(v2); v2.set(Math.max(2, v2.x >> 1), Math.max(2, v2.y >> 1));
       floorM.uniforms.px.value.set(1 / v2.x, 1 / v2.y); RC.pxC.value.set(1 / v2.x, 1 / v2.y);
       rot.extractRotation(cam.matrixWorld);
       const gm = glassA.material; glassA.material = glassAM;   // la vue depuis l'eau n'a pas de sens dans le reflet
-      pass(cam, fy, 1, rt, vcam, rvp, texM, floor, hd);
+      if (near) pass(cam, fy, 1, rt, vcam, rvp, texM, floor, hd);
       if (up) pass(cam, Y + H, -1, rtC, vcamC, rvpC, RC.texMC.value, ceil, hd);
       glassA.material = gm;
     }
@@ -595,7 +598,7 @@ void main(){ vec3 v = normalize(cameraPosition - vW); vec2 p = vL.xz; float rr =
   add(new T.CylinderGeometry(5.7, 5.8, .16, 64), white, PX, .08, PZ);
   add(new T.CylinderGeometry(5.05, 5.1, .34, 64), white, PX, .17, PZ);
   add(new T.TorusGeometry(4.6, .14, 12, 80), white, PX, .4, PZ).rotation.x = Math.PI / 2;
-  add(new T.CircleGeometry(4.5, 96).rotateX(-Math.PI / 2), poolM, PX, .38, PZ);
+  const poolS = add(new T.CircleGeometry(4.5, 96).rotateX(-Math.PI / 2), poolM, PX, .38, PZ);
 
   // --- escalier sculpté jusqu'à l'étage : vingt marches sur un tour et quart, sans noyau ; contremarches pleines, deux
   // garde-corps pleins qui s'enroulent avec lui, un dessous lisse d'un seul tenant

@@ -892,7 +892,7 @@ void main(){ float d = length(gl_PointCoord - .5); if (d > .5) discard;
   console.assert(rooms.length === 2 && rooms.every(r => roomAt(r.inn) === r && !roomAt(r.out) && inDoor(r, r.out) && floor(r.out.x, r.out.z) === DK + 1.7), 'boules visitables : dedans, dehors, porte, sol');
 
   return {
-    town, lake, collide, floor, rings, top: Math.max(...solids.filter(s => !s.far).map(s => s.top)) + 4,
+    town, collide, floor, rings, top: Math.max(...solids.filter(s => !s.far).map(s => s.top)) + 4,
     inside: p => !!roomAt(p),
     exit: p => { const rm = roomAt(p); return rm ? [rm.inn.clone(), rm.out.clone()] : []; },
     update(dt, t) { U.value = t; ups.forEach(f => f(dt, t)); },

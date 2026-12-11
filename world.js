@@ -396,6 +396,9 @@ void main(){ vec3 n = normalize(d); float h = max(n.y, 0.);
     };
     detail(m, 'grass');
     const tm = terrainMesh = new T.Mesh(g, m); tm.userData.noCast = true; scene.add(tm);   // le relief reçoit les ombres sans s'en faire (acné)
+    // dessiné après les autres objets opaques : son ombrage, le plus lourd de la scène, ne se calcule que là où il se voit ; le
+    // léger recul en profondeur laisse gagner, à égalité, ce qui est posé à plat dessus (places, dalles), comme avant
+    tm.renderOrder = 1; m.polygonOffset = true; m.polygonOffsetUnits = 1;
     // le maillage du sol pour l'herbe : hauteur et teinte de chaque sommet (321 × 321, rangées de z croissant)
     const td = new Float32Array(p.count * 4);
     for (let i = 0; i < p.count; i++) { td[i * 4] = p.getY(i); td[i * 4 + 1] = col[i * 3]; td[i * 4 + 2] = col[i * 3 + 1]; td[i * 4 + 3] = col[i * 3 + 2]; }
@@ -541,14 +544,18 @@ void main(){ vec2 p = P.xz; vec3 v = normalize(P - cameraPosition); float L = le
     scene.add(w);
   }
   // le reflet : la scène vue depuis le symétrique de la caméra sous la surface, coupée à la surface, à mi-résolution
+  const vfr = new T.Frustum(), vpm = new T.Matrix4(), wbox = new T.Box3();
   function mirror(force) {
-    const u = water.material.uniforms, on = force || !(house.inside(pos) || house.inTank(pos));
+    cam.updateMatrixWorld();
+    // dans le salon le sol a déjà son reflet : l'eau, vue de loin à travers la baie, garde le ciel ; eau hors champ : pas de reflet
+    const u = water.material.uniforms, on = force || !(house.inside(pos) || house.inTank(pos)) &&
+      vfr.setFromProjectionMatrix(vpm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)).intersectsBox(wbox.setFromObject(water));
     u.useR.value = on ? 1 : 0;
-    if (!on) return;   // dans le salon le sol a déjà son reflet : l'eau, vue de loin à travers la baie, garde le ciel
+    if (!on) return;
     renderer.getDrawingBufferSize(rv);
     const w = Math.max(2, Math.min(Q > 1 ? (SS ? 1536 : 1024) : 512, rv.x >> 1)), h = Math.max(2, Math.round(rv.y * w / rv.x));
     if (rrt.width !== w || rrt.height !== h) rrt.setSize(w, h);
-    cam.updateMatrixWorld(); rp.setFromMatrixPosition(cam.matrixWorld); rrot.extractRotation(cam.matrixWorld);
+    rp.setFromMatrixPosition(cam.matrixWorld); rrot.extractRotation(cam.matrixWorld);
     rl.set(0, 0, -1).applyMatrix4(rrot).add(rp); rl.y = -rl.y;
     rcam.position.set(rp.x, -rp.y, rp.z); rcam.up.set(0, 1, 0).applyMatrix4(rrot); rcam.up.y *= -1;
     rcam.lookAt(rl); rcam.near = cam.near; rcam.far = cam.far; rcam.projectionMatrix.copy(cam.projectionMatrix);
@@ -1066,8 +1073,10 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
     if (!pov && walking !== hintWalk) { hintWalk = walking; hint.innerHTML = walking ? WALK : FLY; }
     for (const f of ups) f(dt);
     TU.value = t; house.update(dt, t); city.update(dt, t);
-    grassFollow(); mirror(); house.reflect(cam, [water, city.town], Q > 1); house.through(cam, [city.town]);
-    draw(); hookShadow();
+    // les matrices une seule fois pour tous les rendus de l'image (reflets, vue depuis l'eau, image) : rien ne bouge entre eux
+    grassFollow(); scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false;
+    mirror(); house.reflect(cam, [water, city.town], Q > 1); house.through(cam, [city.town]);
+    draw(); scene.matrixWorldAutoUpdate = true; hookShadow();
     if (pov) syncPC();
     if (isIn || tank) flare.style.opacity = 0; else lens();
     requestAnimationFrame(loop);
@@ -1085,6 +1094,31 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
       if (performance.now() - t0 > 12) { await frame(); t0 = performance.now(); }
     }
   }
+  // transparent à double face : three r149 le dessine deux fois (dos puis face) en recalculant son programme à chaque fois. Si
+  // toutes les faces sont parallèles (plaques, disques, anneaux), celles vues de dos et celles vues de face ne se recouvrent
+  // jamais à l'écran : une seule passe donne la même image
+  function flatOnce() {
+    const use = new Map(), n = new T.Vector3();
+    scene.traverse(o => { if (o.isMesh) [].concat(o.material).forEach(m => { if (m.transparent && m.side === T.DoubleSide) use.set(m, (use.get(m) || []).concat(o)); }); });
+    const flat = o => { const a = o.geometry.attributes.normal; if (o.isInstancedMesh || !a) return false; n.fromBufferAttribute(a, 0);
+      for (let i = 1; i < a.count; i++) if (a.getX(i) * n.x + a.getY(i) * n.y + a.getZ(i) * n.z < .9999) return false;
+      return true; };
+    use.forEach((os, m) => { m.forceSinglePass = os.every(flat); });
+  }
+  // three r149 juge un objet instancié sur la sphère de sa géométrie, celle d'une seule instance à l'origine : d'où frustumCulled =
+  // false partout. Une sphère qui englobe toutes ses instances (fixes : posées une fois, à la construction) lui permet de ne plus
+  // les dessiner hors champ, dans l'image comme dans les reflets ; géométrie à lui seul, pour ne fausser aucun autre objet
+  function cullInst() {
+    const use = new Map(), b = new T.Box3(), bi = new T.Box3(), m = new T.Matrix4();
+    scene.traverse(o => { if (o.geometry) use.set(o.geometry, (use.get(o.geometry) || 0) + 1); });
+    scene.traverse(o => {
+      const g = o.geometry;
+      if (!o.isInstancedMesh || o.frustumCulled || !o.count || o.instanceMatrix.usage !== T.StaticDrawUsage || use.get(g) > 1) return;
+      if (!g.boundingBox) g.computeBoundingBox();
+      b.makeEmpty(); for (let i = 0; i < o.count; i++) { o.getMatrixAt(i, m); b.union(bi.copy(g.boundingBox).applyMatrix4(m)); }
+      g.boundingSphere = b.getBoundingSphere(new T.Sphere()); o.frustumCulled = true;
+    });
+  }
   let ready = null;
   function prepare() { return ready || (ready = prep()); }
   // niveau choisi sur l'écran d'entrée : tout de suite si la maison n'est pas encore en construction, sinon au moment d'entrer
@@ -1096,7 +1130,7 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
   }
   async function prep() {
     try {
-      await build(); await compileBg();
+      await build(); flatOnce(); cullInst(); await compileBg();
       // les shaders et les textures de tout le vol d'entrée (arrivée dans le salon, puis départ dans le bac) sont préparés ici,
       // pendant l'intro : sinon le passage de la vitre et l'arrivée dans le salon saccadent ; reflets et vue depuis l'eau aussi
       const s = house.spots, warm = (p, look) => { pos.copy(p); lookAtPt(look, 1); step(0); mirror(true); house.reflect(cam, [water, city.town]); house.through(cam, [city.town]); renderer.compile(scene, cam); draw(); };
@@ -1116,5 +1150,5 @@ void main(){ vec3 n = normalize(N), v = normalize(V), o = vO, q = normalize(vN);
     else { pos.copy(s.tank[0]); lookAtPt(s.tankLook, 1); flight = { curve: new T.CatmullRomCurve3(s.tank), t: 0, dur: 7, a: s.tankLook.clone(), b: s.roomLook }; }
     last = performance.now(); requestAnimationFrame(loop);
   }
-  return { prepare, reveal, pc: () => enter(), tier, gl1: () => !!renderer && !renderer.capabilities.isWebGL2 };
+  return { prepare, reveal, tier, gl1: () => !!renderer && !renderer.capabilities.isWebGL2 };
 })();
